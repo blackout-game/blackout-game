@@ -4502,7 +4502,7 @@ body.is-creating .play-slot__remove {
 }
 
 .play-slot-overflow {
-  grid-column: 1 / -1;
+  margin-top: 0.1rem;
   color: #e08d76;
 }
 

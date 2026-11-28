@@ -2037,6 +2037,9 @@
     gearSection.appendChild(gearHead);
     var inventorySlots = make("div", "play-slot-grid");
     gearSection.appendChild(inventorySlots);
+    var inventoryOverflow = make("p", "play-empty play-slot-overflow");
+    inventoryOverflow.hidden = true;
+    gearSection.appendChild(inventoryOverflow);
 
     var inventoryManage = make("details", "play-inventory-manage");
     inventoryManage.appendChild(make("summary", "", "Manage inventory"));
@@ -3221,10 +3224,10 @@
         inventorySlots.appendChild(empty);
       }
       inventorySlots.classList.toggle("is-over", summary.overSlots);
-      if (summary.overSlots) {
-        inventorySlots.appendChild(make("p", "play-empty play-slot-overflow",
-          "Over capacity by " + (summary.used - summary.capacity.slots) + " slot(s)."));
-      }
+      inventoryOverflow.hidden = !summary.overSlots;
+      inventoryOverflow.textContent = summary.overSlots
+        ? "Over capacity by " + (summary.used - summary.capacity.slots) + " slot(s)."
+        : "";
     }
 
     function updateInventoryMeter() {
