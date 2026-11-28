@@ -6595,7 +6595,7 @@
     chapterEl.appendChild(pageHeader(
       "Zone mapper · infinite",
       "Hex map of the Planefall",
-      "An infinite pointy-top hex map starting at 0,0. Click a hex to open its notes, paint terrain, place landmarks, pan, and zoom."
+      "An infinite flat-top hex map starting at 0,0. Click a hex to open its notes, paint terrain, place landmarks, pan, and zoom."
     ));
 
     var HEX_TERRAIN = [
