@@ -6591,6 +6591,963 @@
     document.title = "Hex map — Welcome to the Blackout";
   }
 
+  function initHexMapInfinite() {
+    chapterEl.appendChild(pageHeader(
+      "Zone mapper · infinite",
+      "Hex map of the Planefall",
+      "An infinite pointy-top hex map starting at 0,0. Click a hex to open its notes, paint terrain, place landmarks, pan, and zoom."
+    ));
+
+    var HEX_TERRAIN = [
+      { id: "wilds", label: "Wilds", color: "#4a4438", ink: "#efe3c8" },
+      { id: "overgrown", label: "Overgrown", color: "#2f4936", ink: "#d9ebd9" },
+      { id: "forest", label: "Forest", color: "#25412f", ink: "#d4e8d6" },
+      { id: "water", label: "Water", color: "#24424b", ink: "#d3e8ef" },
+      { id: "hills", label: "Hills", color: "#5a4a35", ink: "#f1e3ca" },
+      { id: "mountain", label: "Mountain", color: "#4c4741", ink: "#eee8dc" },
+      { id: "swamp", label: "Swamp", color: "#3d4430", ink: "#e4edc9" },
+      { id: "ruins", label: "Ruins", color: "#3b3a40", ink: "#e4e0e8" },
+      { id: "road", label: "Road", color: "#6b5b43", ink: "#f7ecd6" },
+      { id: "safe", label: "Safe zone", color: "#7a5e20", ink: "#ffe8a8" },
+      { id: "lair", label: "Lair", color: "#5e2626", ink: "#ffd9d4" }
+    ];
+    var HEX_FEATURES = [
+      { id: "settlement", label: "Settlement", glyph: "⌂", color: "#f0bd67" },
+      { id: "river", label: "River / ford", glyph: "≈", color: "#8ed0e0" },
+      { id: "ruin", label: "Ruin", glyph: "▣", color: "#c39a70" },
+      { id: "lair", label: "Lair", glyph: "▲", color: "#e07a68" },
+      { id: "resource", label: "Resource", glyph: "✦", color: "#80cbb3" },
+      { id: "hazard", label: "Hazard", glyph: "!", color: "#ef9a84" },
+      { id: "landmark", label: "Landmark", glyph: "◆", color: "#a7c9e8" },
+      { id: "camp", label: "Camp", glyph: "◉", color: "#e8bd70" },
+      { id: "quest", label: "Quest", glyph: "?", color: "#c9a5e8" }
+    ];
+
+    function terrainById(id) {
+      return HEX_TERRAIN.find(function (terrain) { return terrain.id === id; }) || HEX_TERRAIN[0];
+    }
+    function featureById(id) {
+      return HEX_FEATURES.find(function (feature) { return feature.id === id; }) || null;
+    }
+
+    var HEX_SIZE = 30;
+    var HEX_SQRT3 = Math.sqrt(3);
+    var HEX_VIEW_W = 1000;
+    var HEX_VIEW_H = 680;
+    var state = {
+      version: 2,
+      terrain: {},
+      labels: {},
+      notes: {},
+      features: {},
+      view: { panX: 0, panY: 0, zoom: 1 }
+    };
+    var history = [];
+    var activeTerrain = "wilds";
+    var selectedKey = null;
+    var inspectorDirty = false;
+    var painting = false;
+    var drag = null;
+
+    var layout = make("div", "hex-layout");
+    var mapPanel = make("div", "hex-panel");
+    var aside = make("aside", "hex-aside");
+
+    var toolbar = make("div", "hex-toolbar");
+    var palette = make("div", "chips hex-palette");
+    HEX_TERRAIN.forEach(function (terrain, index) {
+      var button = make("button", "terrain-chip" + (index === 0 ? " is-active" : ""));
+      button.type = "button";
+      button.dataset.terrain = terrain.id;
+      var swatch = make("span", "terrain-chip__swatch");
+      swatch.style.background = terrain.color;
+      button.appendChild(swatch);
+      button.appendChild(make("span", "", terrain.label));
+      palette.appendChild(button);
+    });
+    toolbar.appendChild(palette);
+
+    var modeLabel = make("label", "field field--inline");
+    modeLabel.appendChild(make("span", "field__label", "Map mode"));
+    var modeSelect = make("select", "input");
+    [["select", "Select / notes"], ["paint", "Paint terrain"], ["pan", "Pan map"]]
+      .forEach(function (entry) {
+        var option = make("option", "", entry[1]);
+        option.value = entry[0];
+        modeSelect.appendChild(option);
+      });
+    modeLabel.appendChild(modeSelect);
+    toolbar.appendChild(modeLabel);
+
+    var viewTools = make("div", "hex-view-tools");
+    var zoomOutButton = make("button", "button button--tiny button--ghost", "−");
+    zoomOutButton.type = "button";
+    zoomOutButton.title = "Zoom out";
+    zoomOutButton.setAttribute("aria-label", "Zoom out");
+    var zoomInButton = make("button", "button button--tiny button--ghost", "+");
+    zoomInButton.type = "button";
+    zoomInButton.title = "Zoom in";
+    zoomInButton.setAttribute("aria-label", "Zoom in");
+    var resetViewButton = make("button", "button button--tiny button--ghost", "Reset view");
+    resetViewButton.type = "button";
+    resetViewButton.title = "Center the map on 0,0";
+    viewTools.appendChild(zoomOutButton);
+    viewTools.appendChild(zoomInButton);
+    viewTools.appendChild(resetViewButton);
+    toolbar.appendChild(viewTools);
+    mapPanel.appendChild(toolbar);
+
+    var canvas = make("div", "hex-canvas");
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "hex-svg");
+    svg.setAttribute("viewBox", "0 0 " + HEX_VIEW_W + " " + HEX_VIEW_H);
+    svg.setAttribute("role", "application");
+    svg.setAttribute("aria-label", "Infinite editable hex map. Click a hex to inspect it; choose Paint terrain or Pan map from the toolbar.");
+    canvas.appendChild(svg);
+    mapPanel.appendChild(canvas);
+
+    var status = make("p", "save-status");
+    status.setAttribute("aria-live", "polite");
+    status.textContent = "Click a hex to open notes. Drag to pan, scroll to zoom, or choose Paint terrain to color.";
+    mapPanel.appendChild(status);
+
+    var hover = make("p", "hex-hover");
+    hover.setAttribute("aria-live", "polite");
+    hover.textContent = "Origin 0,0";
+    mapPanel.appendChild(hover);
+    var actions = make("div", "sheet-actions");
+    var rollButton = make("button", "button", "Roll a zone");
+    rollButton.type = "button";
+    var undoButton = make("button", "button button--ghost", "Undo");
+    undoButton.type = "button";
+    var randomButton = make("button", "button button--ghost", "Randomize visible");
+    randomButton.type = "button";
+    var exportButton = make("button", "button button--ghost", "Export map JSON");
+    exportButton.type = "button";
+    var importLabel = make("label", "button button--ghost", "Import map");
+    var importInput = sheetInput("hex-import", "file");
+    importInput.accept = "application/json,.json";
+    importInput.hidden = true;
+    importLabel.appendChild(importInput);
+    var clearButton = make("button", "button button--danger", "Clear map");
+    clearButton.type = "button";
+    [rollButton, undoButton, randomButton, exportButton, importLabel, clearButton]
+      .forEach(function (button) { actions.appendChild(button); });
+    mapPanel.appendChild(actions);
+    layout.appendChild(mapPanel);
+
+    var inspector = make("section", "side-panel hex-inspector");
+    inspector.hidden = true;
+    var inspectorHead = make("div", "hex-inspector__head");
+    var inspectorTitle = make("h2", "", "Hex notes");
+    var inspectorClose = make("button", "hex-inspector__close", "×");
+    inspectorClose.type = "button";
+    inspectorClose.setAttribute("aria-label", "Close hex notes");
+    inspectorHead.appendChild(inspectorTitle);
+    inspectorHead.appendChild(inspectorClose);
+    inspector.appendChild(inspectorHead);
+    var inspectorCoord = make("p", "hex-inspector__coord", "—");
+    inspector.appendChild(inspectorCoord);
+
+    function inspectorField(labelText, control) {
+      var field = make("label", "field");
+      field.appendChild(make("span", "field__label", labelText));
+      field.appendChild(control);
+      return field;
+    }
+
+    var inspectorTerrain = make("select", "input");
+    HEX_TERRAIN.forEach(function (terrain) {
+      var option = make("option", "", terrain.label);
+      option.value = terrain.id;
+      inspectorTerrain.appendChild(option);
+    });
+    inspector.appendChild(inspectorField("Terrain", inspectorTerrain));
+    var inspectorLabel = sheetInput("hex-label", "text", "Name this hex", "");
+    inspectorLabel.className = "input";
+    inspector.appendChild(inspectorField("Label", inspectorLabel));
+    var inspectorNotes = sheetTextarea("hex-notes", 4, "Landmarks, encounters, resources, warnings…");
+    inspectorNotes.className = "input";
+    inspector.appendChild(inspectorField("Notes", inspectorNotes));
+
+    var featureRow = make("div", "hex-feature-row");
+    var inspectorFeature = make("select", "input");
+    inspectorFeature.setAttribute("aria-label", "Feature type");
+    HEX_FEATURES.forEach(function (feature) {
+      var option = make("option", "", feature.glyph + " " + feature.label);
+      option.value = feature.id;
+      inspectorFeature.appendChild(option);
+    });
+    var featureAdd = make("button", "button button--tiny", "Add feature");
+    featureAdd.type = "button";
+    featureRow.appendChild(inspectorFeature);
+    featureRow.appendChild(featureAdd);
+    inspector.appendChild(featureRow);
+    var inspectorFeatureList = make("div", "hex-inspector__features");
+    inspector.appendChild(inspectorFeatureList);
+
+    aside.appendChild(inspector);
+    layout.appendChild(aside);
+    function keyFor(q, r) {
+      return q + "," + r;
+    }
+
+    function parseKey(key) {
+      var match = String(key).match(/^(-?\d+),(-?\d+)$/);
+      return match ? { q: Number(match[1]), r: Number(match[2]) } : null;
+    }
+
+    function copyMap(source) {
+      var target = {};
+      Object.keys(source || {}).forEach(function (key) { target[key] = source[key]; });
+      return target;
+    }
+
+    function cloneFeatures(source) {
+      var target = {};
+      Object.keys(source || {}).forEach(function (key) {
+        target[key] = source[key].slice();
+      });
+      return target;
+    }
+
+    function validZoom(value) {
+      var zoom = Number(value);
+      return isFinite(zoom) ? Math.max(0.55, Math.min(2.5, zoom)) : 1;
+    }
+
+    function normalizeData(data) {
+      if (!data || typeof data !== "object") return null;
+      var next = {
+        version: 2,
+        terrain: {},
+        labels: {},
+        notes: {},
+        features: {},
+        view: { panX: 0, panY: 0, zoom: 1 }
+      };
+
+      if (Array.isArray(data.terrain)) {
+        var cols = 12;
+        var rows = 9;
+        data.terrain.forEach(function (id, index) {
+          var q = (index % cols) - 6;
+          var r = Math.floor(index / cols) - 5;
+          var terrain = terrainById(id);
+          if (terrain.id !== "wilds") next.terrain[keyFor(q, r)] = terrain.id;
+        });
+        Object.keys(data.labels || {}).forEach(function (oldIndex) {
+          var index = Number(oldIndex);
+          if (!isFinite(index) || index < 0 || index >= cols * rows) return;
+          var q = (index % cols) - 6;
+          var r = Math.floor(index / cols) - 5;
+          if (String(data.labels[oldIndex]).trim()) {
+            next.labels[keyFor(q, r)] = String(data.labels[oldIndex]).trim();
+          }
+        });
+      } else if (data.terrain && typeof data.terrain === "object") {
+        Object.keys(data.terrain).forEach(function (key) {
+          if (!parseKey(key)) return;
+          var terrain = terrainById(data.terrain[key]);
+          if (terrain.id !== "wilds") next.terrain[key] = terrain.id;
+        });
+        Object.keys(data.labels || {}).forEach(function (key) {
+          if (parseKey(key) && String(data.labels[key]).trim()) {
+            next.labels[key] = String(data.labels[key]).trim();
+          }
+        });
+        Object.keys(data.notes || {}).forEach(function (key) {
+          if (parseKey(key) && String(data.notes[key]).trim()) {
+            next.notes[key] = String(data.notes[key]).trim();
+          }
+        });
+        Object.keys(data.features || {}).forEach(function (key) {
+          if (!parseKey(key) || !Array.isArray(data.features[key])) return;
+          var ids = data.features[key].filter(function (id) {
+            return !!featureById(id);
+          });
+          if (ids.length) next.features[key] = ids;
+        });
+      } else {
+        return null;
+      }
+
+      if (data.view && typeof data.view === "object") {
+        next.view = {
+          panX: isFinite(Number(data.view.panX)) ? Number(data.view.panX) : 0,
+          panY: isFinite(Number(data.view.panY)) ? Number(data.view.panY) : 0,
+          zoom: validZoom(data.view.zoom)
+        };
+      }
+      return next;
+    }
+
+    function loadState(data) {
+      var next = normalizeData(data);
+      if (!next) return false;
+      state = next;
+      return true;
+    }
+
+    function saveState(message) {
+      window.clearTimeout(saveTimer);
+      state.view = {
+        panX: state.view.panX,
+        panY: state.view.panY,
+        zoom: state.view.zoom
+      };
+      try {
+        window.localStorage.setItem(HEX_KEY, JSON.stringify(state));
+        if (message) {
+          status.textContent = message;
+          status.dataset.kind = "ok";
+        }
+      } catch (error) {
+        status.textContent = "Could not save the map: " + error.message;
+        status.dataset.kind = "error";
+      }
+    }
+
+    function scheduleSave() {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(function () { saveState(); }, 280);
+    }
+
+    function snapshot() {
+      return {
+        terrain: copyMap(state.terrain),
+        labels: copyMap(state.labels),
+        notes: copyMap(state.notes),
+        features: cloneFeatures(state.features)
+      };
+    }
+
+    function pushHistory() {
+      history.push(snapshot());
+      if (history.length > 80) history.shift();
+    }
+
+    function applySnapshot(previous) {
+      state.terrain = previous.terrain;
+      state.labels = previous.labels;
+      state.notes = previous.notes;
+      state.features = previous.features;
+    }
+
+    var loaded = null;
+    try {
+      loaded = JSON.parse(window.localStorage.getItem(HEX_KEY) || "null");
+    } catch (error) {
+      loaded = null;
+    }
+    if (loaded) loadState(loaded);
+    function hexCenterWorld(q, r) {
+      return {
+        x: 1.5 * HEX_SIZE * q,
+        y: HEX_SQRT3 * HEX_SIZE * (r + q / 2)
+      };
+    }
+
+    function hexScreenPoint(q, r) {
+      var world = hexCenterWorld(q, r);
+      return {
+        x: HEX_VIEW_W / 2 + world.x * state.view.zoom + state.view.panX,
+        y: HEX_VIEW_H / 2 + world.y * state.view.zoom + state.view.panY
+      };
+    }
+
+    function hexPointsAt(cx, cy, size) {
+      var points = [];
+      for (var i = 0; i < 6; i += 1) {
+        var angle = Math.PI / 3 * i;
+        points.push((cx + size * Math.cos(angle)).toFixed(2) + "," +
+          (cy + size * Math.sin(angle)).toFixed(2));
+      }
+      return points.join(" ");
+    }
+
+    function screenToSvg(event) {
+      var point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      var matrix = svg.getScreenCTM();
+      if (!matrix) return { x: 0, y: 0 };
+      return point.matrixTransform(matrix.inverse());
+    }
+
+    function visibleRange() {
+      var zoom = state.view.zoom;
+      var xMin = (-HEX_VIEW_W / 2 - state.view.panX) / zoom;
+      var xMax = (HEX_VIEW_W / 2 - state.view.panX) / zoom;
+      var yMin = (-HEX_VIEW_H / 2 - state.view.panY) / zoom;
+      var yMax = (HEX_VIEW_H / 2 - state.view.panY) / zoom;
+      var qMin = Math.floor(xMin / (1.5 * HEX_SIZE)) - 2;
+      var qMax = Math.ceil(xMax / (1.5 * HEX_SIZE)) + 2;
+      var rMin = Math.floor(yMin / (HEX_SQRT3 * HEX_SIZE) - qMax / 2) - 2;
+      var rMax = Math.ceil(yMax / (HEX_SQRT3 * HEX_SIZE) - qMin / 2) + 2;
+      return { qMin: qMin, qMax: qMax, rMin: rMin, rMax: rMax };
+    }
+
+    var saveTimer = null;
+    var renderTimer = null;
+
+    function updateHover(key) {
+      if (!key) {
+        hover.textContent = "Origin 0,0";
+        return;
+      }
+      var pos = parseKey(key);
+      var terrain = terrainById(state.terrain[key]);
+      var featureNames = (state.features[key] || []).map(function (id) {
+        var feature = featureById(id);
+        return feature ? feature.label : "";
+      }).filter(Boolean);
+      hover.textContent = "Hex " + pos.q + "," + pos.r + " — " + terrain.label +
+        (state.labels[key] ? " · " + state.labels[key] : "") +
+        (featureNames.length ? " · " + featureNames.join(", ") : "") +
+        (state.notes[key] ? " · notes" : "");
+    }
+
+    function scheduleRender() {
+      window.clearTimeout(renderTimer);
+      renderTimer = window.setTimeout(function () { renderMap(); }, 45);
+    }
+    function renderMap() {
+      window.clearTimeout(renderTimer);
+      svg.setAttribute("viewBox", "0 0 " + HEX_VIEW_W + " " + HEX_VIEW_H);
+      svg.replaceChildren();
+      var range = visibleRange();
+      var radius = HEX_SIZE * state.view.zoom;
+      for (var q = range.qMin; q <= range.qMax; q += 1) {
+        for (var r = range.rMin; r <= range.rMax; r += 1) {
+          var center = hexScreenPoint(q, r);
+          if (center.x < -radius * 1.5 || center.x > HEX_VIEW_W + radius * 1.5 ||
+              center.y < -radius * 1.5 || center.y > HEX_VIEW_H + radius * 1.5) continue;
+          var key = keyFor(q, r);
+          var terrain = terrainById(state.terrain[key]);
+          var group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+          group.setAttribute("class", "hex-cell" + (key === selectedKey ? " is-selected" : ""));
+          group.setAttribute("data-key", key);
+          group.setAttribute("tabindex", "0");
+          group.setAttribute("role", "button");
+          var featureNames = (state.features[key] || []).map(function (id) {
+            var feature = featureById(id);
+            return feature ? feature.label : "";
+          }).filter(Boolean);
+          group.setAttribute("aria-label",
+            "Hex " + q + "," + r + ": " + terrain.label +
+            (state.labels[key] ? ", " + state.labels[key] : "") +
+            (featureNames.length ? ", " + featureNames.join(", ") : "") +
+            (state.notes[key] ? ", has notes" : ""));
+
+          var polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+          polygon.setAttribute("points", hexPointsAt(center.x, center.y, radius - 1));
+          polygon.setAttribute("fill", terrain.color);
+          polygon.setAttribute("stroke", "#14110d");
+          polygon.setAttribute("stroke-width", "1.5");
+          group.appendChild(polygon);
+
+          if (q === 0 && r === 0) {
+            var origin = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+            origin.setAttribute("cx", center.x);
+            origin.setAttribute("cy", center.y);
+            origin.setAttribute("r", String(Math.max(10, radius * 0.52)));
+            origin.setAttribute("class", "hex-cell__origin");
+            group.appendChild(origin);
+          }
+
+          var display = state.labels[key] || (terrain.id === "wilds" ? "" : terrain.label);
+          if (display) {
+            var label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            label.setAttribute("x", center.x);
+            label.setAttribute("y", center.y + 4);
+            label.setAttribute("text-anchor", "middle");
+            label.setAttribute("fill", terrain.ink);
+            label.setAttribute("class", "hex-cell__label");
+            label.textContent = display.length > 14 ? display.slice(0, 13) + "…" : display;
+            group.appendChild(label);
+          }
+
+          var coord = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          coord.setAttribute("x", center.x);
+          coord.setAttribute("y", center.y + 15);
+          coord.setAttribute("text-anchor", "middle");
+          coord.setAttribute("class", "hex-cell__coord");
+          coord.textContent = q + "," + r;
+          group.appendChild(coord);
+          (state.features[key] || []).forEach(function (id, index) {
+            var feature = featureById(id);
+            if (!feature) return;
+            var marker = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            marker.setAttribute("x", center.x + radius * 0.52);
+            marker.setAttribute("y", center.y - radius * 0.35 + index * 8);
+            marker.setAttribute("text-anchor", "middle");
+            marker.setAttribute("fill", feature.color);
+            marker.setAttribute("class", "hex-cell__feature");
+            marker.textContent = feature.glyph;
+            var title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+            title.textContent = feature.label;
+            marker.appendChild(title);
+            group.appendChild(marker);
+          });
+
+          if (state.notes[key]) {
+            var noteMarker = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            noteMarker.setAttribute("x", center.x - radius * 0.52);
+            noteMarker.setAttribute("y", center.y + radius * 0.5);
+            noteMarker.setAttribute("text-anchor", "middle");
+            noteMarker.setAttribute("class", "hex-cell__note");
+            noteMarker.textContent = "✎";
+            group.appendChild(noteMarker);
+          }
+          svg.appendChild(group);
+        }
+      }
+    }
+    function updateInspector() {
+      if (!selectedKey) {
+        inspector.hidden = true;
+        return;
+      }
+      inspector.hidden = false;
+      var pos = parseKey(selectedKey);
+      var terrain = terrainById(state.terrain[selectedKey]);
+      inspectorTitle.textContent = "Hex " + pos.q + "," + pos.r;
+      inspectorCoord.textContent = "Terrain: " + terrain.label +
+        (state.notes[selectedKey] ? " · Notes saved" : " · No notes yet");
+      inspectorTerrain.value = terrain.id;
+      inspectorLabel.value = state.labels[selectedKey] || "";
+      inspectorNotes.value = state.notes[selectedKey] || "";
+      renderInspectorFeatures();
+      inspectorDirty = false;
+    }
+
+    function renderInspectorFeatures() {
+      inspectorFeatureList.replaceChildren();
+      var ids = selectedKey ? (state.features[selectedKey] || []) : [];
+      if (!ids.length) {
+        inspectorFeatureList.appendChild(make("span", "hex-inspector__empty", "No landmarks added."));
+        return;
+      }
+      ids.forEach(function (id) {
+        var feature = featureById(id);
+        if (!feature) return;
+        var chip = make("span", "hex-feature-chip");
+        chip.appendChild(make("span", "hex-feature-chip__glyph", feature.glyph));
+        chip.appendChild(make("span", "", feature.label));
+        var remove = make("button", "hex-feature-chip__remove", "×");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove " + feature.label);
+        remove.addEventListener("click", function () {
+          pushHistory();
+          state.features[selectedKey] = (state.features[selectedKey] || []).filter(function (value) {
+            return value !== id;
+          });
+          if (!state.features[selectedKey].length) delete state.features[selectedKey];
+          renderInspectorFeatures();
+          renderMap();
+          updateHover(selectedKey);
+          saveState("Removed " + feature.label + ".");
+        });
+        chip.appendChild(remove);
+        inspectorFeatureList.appendChild(chip);
+      });
+    }
+
+    function selectHex(key) {
+      selectedKey = key;
+      updateInspector();
+      updateHover(key);
+      renderMap();
+    }
+
+    function markInspectorDirty(message) {
+      if (!inspectorDirty) {
+        pushHistory();
+        inspectorDirty = true;
+      }
+      scheduleRender();
+      scheduleSave();
+      if (message) status.textContent = message;
+    }
+
+    function paintKey(key) {
+      if (!key) return;
+      if (activeTerrain === "wilds") {
+        if (state.terrain[key]) delete state.terrain[key];
+      } else {
+        state.terrain[key] = activeTerrain;
+      }
+    }
+
+    function zoomAt(factor, point) {
+      var oldZoom = state.view.zoom;
+      var nextZoom = validZoom(oldZoom * factor);
+      if (nextZoom === oldZoom) return;
+      var anchor = point || { x: HEX_VIEW_W / 2, y: HEX_VIEW_H / 2 };
+      var worldX = (anchor.x - HEX_VIEW_W / 2 - state.view.panX) / oldZoom;
+      var worldY = (anchor.y - HEX_VIEW_H / 2 - state.view.panY) / oldZoom;
+      state.view.zoom = nextZoom;
+      state.view.panX = anchor.x - HEX_VIEW_W / 2 - worldX * nextZoom;
+      state.view.panY = anchor.y - HEX_VIEW_H / 2 - worldY * nextZoom;
+      renderMap();
+      scheduleSave();
+    }
+
+    function resetView() {
+      state.view.panX = 0;
+      state.view.panY = 0;
+      state.view.zoom = 1;
+      renderMap();
+      saveState("Centered the map on 0,0.");
+    }
+    function keyFromEvent(event) {
+      var cell = event.target.closest ? event.target.closest(".hex-cell") : null;
+      return cell ? cell.dataset.key : null;
+    }
+
+    function startDrag(event, key) {
+      drag = {
+        start: screenToSvg(event),
+        last: screenToSvg(event),
+        key: key,
+        moved: false,
+        panning: false
+      };
+      try { svg.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+    }
+
+    svg.addEventListener("pointerdown", function (event) {
+      if (event.button === 2) return;
+      var key = keyFromEvent(event);
+      var mode = modeSelect.value;
+      if (mode === "paint" && key) {
+        pushHistory();
+        painting = true;
+        paintKey(key);
+        renderMap();
+        updateHover(key);
+        try { svg.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+        return;
+      }
+      startDrag(event, key);
+    });
+
+    svg.addEventListener("pointermove", function (event) {
+      var key = keyFromEvent(event);
+      if (key) updateHover(key);
+      if (painting) {
+        if (key && modeSelect.value === "paint") {
+          paintKey(key);
+          scheduleRender();
+        }
+        event.preventDefault();
+        return;
+      }
+      if (!drag) return;
+      var point = screenToSvg(event);
+      var dx = point.x - drag.last.x;
+      var dy = point.y - drag.last.y;
+      if (!drag.moved && Math.abs(point.x - drag.start.x) + Math.abs(point.y - drag.start.y) > 3) {
+        drag.moved = true;
+        drag.panning = true;
+        svg.classList.add("is-panning");
+      }
+      if (drag.panning) {
+        state.view.panX += dx;
+        state.view.panY += dy;
+        renderMap();
+        event.preventDefault();
+      }
+      drag.last = point;
+    });
+
+    function endPointer(event) {
+      if (painting) {
+        painting = false;
+        saveState("Map saved.");
+        return;
+      }
+      if (drag) {
+        if (!drag.moved && drag.key && modeSelect.value === "select") {
+          selectHex(drag.key);
+        } else if (drag.panning) {
+          scheduleSave();
+        }
+        drag = null;
+      }
+      svg.classList.remove("is-panning");
+    }
+    svg.addEventListener("pointerup", endPointer);
+    svg.addEventListener("pointercancel", function () {
+      painting = false;
+      drag = null;
+      svg.classList.remove("is-panning");
+    });
+    svg.addEventListener("pointerleave", function () {
+      if (!drag && !painting) updateHover(null);
+    });
+
+    svg.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      var key = keyFromEvent(event);
+      if (!key) return;
+      event.preventDefault();
+      if (modeSelect.value === "paint") {
+        pushHistory();
+        paintKey(key);
+        renderMap();
+        saveState("Painted hex.");
+      } else {
+        selectHex(key);
+      }
+    });
+
+    svg.addEventListener("wheel", function (event) {
+      event.preventDefault();
+      zoomAt(event.deltaY < 0 ? 1.12 : 0.89, screenToSvg(event));
+    }, { passive: false });
+
+    zoomOutButton.addEventListener("click", function () { zoomAt(0.82); });
+    zoomInButton.addEventListener("click", function () { zoomAt(1.22); });
+    resetViewButton.addEventListener("click", resetView);
+
+    palette.addEventListener("click", function (event) {
+      var button = event.target.closest(".terrain-chip");
+      if (!button) return;
+      activeTerrain = button.dataset.terrain;
+      palette.querySelectorAll(".terrain-chip").forEach(function (chip) {
+        chip.classList.toggle("is-active", chip === button);
+      });
+      modeSelect.value = "paint";
+      status.textContent = "Paint mode: click or drag hexes to paint " +
+        terrainById(activeTerrain).label + ".";
+    });
+
+    modeSelect.addEventListener("change", function () {
+      status.textContent = modeSelect.value === "select"
+        ? "Select mode: click a hex to open its notes."
+        : modeSelect.value === "pan"
+          ? "Pan mode: drag the map in any direction."
+          : "Paint mode: click or drag hexes to paint terrain.";
+    });
+
+    inspectorClose.addEventListener("click", function () {
+      selectedKey = null;
+      inspector.hidden = true;
+      renderMap();
+      updateHover(null);
+    });
+
+    inspectorTerrain.addEventListener("change", function () {
+      if (!selectedKey) return;
+      pushHistory();
+      if (inspectorTerrain.value === "wilds") delete state.terrain[selectedKey];
+      else state.terrain[selectedKey] = inspectorTerrain.value;
+      inspectorDirty = true;
+      renderMap();
+      updateHover(selectedKey);
+      saveState("Updated hex terrain.");
+    });
+
+    inspectorLabel.addEventListener("input", function () {
+      if (!selectedKey) return;
+      var value = inspectorLabel.value.trim();
+      if (value) state.labels[selectedKey] = value;
+      else delete state.labels[selectedKey];
+      markInspectorDirty("Label updated.");
+      updateHover(selectedKey);
+    });
+
+    inspectorNotes.addEventListener("input", function () {
+      if (!selectedKey) return;
+      var value = inspectorNotes.value.trim();
+      if (value) state.notes[selectedKey] = value;
+      else delete state.notes[selectedKey];
+      markInspectorDirty("Notes updated.");
+      updateHover(selectedKey);
+    });
+
+    featureAdd.addEventListener("click", function () {
+      if (!selectedKey) return;
+      var id = inspectorFeature.value;
+      var feature = featureById(id);
+      if (!feature) return;
+      var current = (state.features[selectedKey] || []).slice();
+      if (current.indexOf(id) !== -1) {
+        status.textContent = feature.label + " is already on this hex.";
+        return;
+      }
+      pushHistory();
+      current.push(id);
+      state.features[selectedKey] = current;
+      renderInspectorFeatures();
+      renderMap();
+      updateHover(selectedKey);
+      saveState("Added " + feature.label + ".");
+    });
+    undoButton.addEventListener("click", function () {
+      if (!history.length) {
+        status.textContent = "Nothing to undo.";
+        status.dataset.kind = "";
+        return;
+      }
+      applySnapshot(history.pop());
+      if (selectedKey) updateInspector();
+      renderMap();
+      saveState("Undid the last map change.");
+    });
+
+    function visibleKeys() {
+      var range = visibleRange();
+      var keys = [];
+      for (var q = range.qMin; q <= range.qMax; q += 1) {
+        for (var r = range.rMin; r <= range.rMax; r += 1) {
+          var center = hexScreenPoint(q, r);
+          if (center.x < -HEX_SIZE || center.x > HEX_VIEW_W + HEX_SIZE ||
+              center.y < -HEX_SIZE || center.y > HEX_VIEW_H + HEX_SIZE) continue;
+          keys.push(keyFor(q, r));
+        }
+      }
+      return keys;
+    }
+
+    randomButton.addEventListener("click", function () {
+      pushHistory();
+      var ids = HEX_TERRAIN.map(function (terrain) { return terrain.id; });
+      visibleKeys().forEach(function (key) {
+        var id = ids[Math.floor(Math.random() * ids.length)];
+        if (id === "wilds") delete state.terrain[key];
+        else state.terrain[key] = id;
+        delete state.labels[key];
+        delete state.notes[key];
+        delete state.features[key];
+      });
+      if (selectedKey) updateInspector();
+      renderMap();
+      saveState("Randomized the visible hexes.");
+    });
+
+    rollButton.addEventListener("click", function () {
+      var result = rollArrayTable(BOOK.dm.zoneTable);
+      if (!result.row) {
+        status.textContent = "Rolled " + result.roll + ", but no zone matched.";
+        return;
+      }
+      status.textContent = "Zone roll " + result.roll + ": " + result.row[1];
+      status.dataset.kind = "ok";
+    });
+
+    exportButton.addEventListener("click", function () {
+      state.view = {
+        panX: state.view.panX,
+        panY: state.view.panY,
+        zoom: state.view.zoom
+      };
+      var blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var anchor = make("a");
+      anchor.href = url;
+      anchor.download = "blackout-hex-map.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      saveState("Exported blackout-hex-map.json.");
+    });
+
+    importInput.addEventListener("change", function () {
+      var file = importInput.files && importInput.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.addEventListener("load", function () {
+        try {
+          if (!loadState(JSON.parse(reader.result))) {
+            throw new Error("That file does not contain a hex map.");
+          }
+          selectedKey = null;
+          inspector.hidden = true;
+          renderMap();
+          saveState("Imported " + file.name + ".");
+        } catch (error) {
+          status.textContent = "Import failed: " + error.message;
+          status.dataset.kind = "error";
+        }
+      });
+      reader.readAsText(file);
+      importInput.value = "";
+    });
+
+    clearButton.addEventListener("click", function () {
+      if (!window.confirm("Clear all terrain, labels, notes, and features?")) return;
+      pushHistory();
+      state.terrain = {};
+      state.labels = {};
+      state.notes = {};
+      state.features = {};
+      state.view = { panX: 0, panY: 0, zoom: 1 };
+      selectedKey = null;
+      inspector.hidden = true;
+      renderMap();
+      updateHover(null);
+      saveState("Cleared the map. The origin is 0,0.");
+    });
+    var terrainLegend = make("section", "side-panel hex-legend");
+    terrainLegend.appendChild(make("h2", "", "Terrain"));
+    var terrainList = make("ul", "hex-legend__list");
+    HEX_TERRAIN.forEach(function (terrain) {
+      var item = make("li");
+      var swatch = make("span", "hex-legend__swatch");
+      swatch.style.background = terrain.color;
+      item.appendChild(swatch);
+      item.appendChild(make("span", "", terrain.label));
+      terrainList.appendChild(item);
+    });
+    terrainLegend.appendChild(terrainList);
+    aside.appendChild(terrainLegend);
+
+    var featureLegend = make("section", "side-panel hex-legend");
+    featureLegend.appendChild(make("h2", "", "Map features"));
+    var featureList = make("ul", "hex-legend__list hex-feature-legend");
+    HEX_FEATURES.forEach(function (feature) {
+      var item = make("li");
+      var glyph = make("span", "hex-feature-legend__glyph", feature.glyph);
+      glyph.style.color = feature.color;
+      item.appendChild(glyph);
+      item.appendChild(make("span", "", feature.label));
+      featureList.appendChild(item);
+    });
+    featureLegend.appendChild(featureList);
+    aside.appendChild(featureLegend);
+
+    var legend = make("section", "side-panel");
+    legend.appendChild(make("h2", "", "Zone procedure"));
+    legend.appendChild(make("p", "", "Roll a zone type when the crew enters unexplored ground. One hex is about three miles and two hours; explored hexes take one hour, roads halve that again."));
+    legend.appendChild(el("a", "button button--ghost", "Travel rules",
+      chapterHref("travel-and-cycles")));
+    aside.appendChild(legend);
+
+    var reference = figure("planefall-map.png", "book-figure--map");
+    if (reference) {
+      var referenceDetails = make("details", "source-details");
+      referenceDetails.appendChild(make("summary", "", "Reference: Planefall map"));
+      referenceDetails.appendChild(reference);
+      aside.appendChild(referenceDetails);
+    }
+    var paper = figure("hex-paper.png", "book-figure--sheet");
+    if (paper) {
+      var paperDetails = make("details", "source-details");
+      paperDetails.appendChild(make("summary", "", "Blank hex paper"));
+      paperDetails.appendChild(paper);
+      aside.appendChild(paperDetails);
+    }
+    chapterEl.appendChild(layout);
+
+    renderMap();
+    updateHover(null);
+    document.title = "Hex map — Welcome to the Blackout";
+  }
+
   /* ---------- DM screen ---------- */
 
   function dmQuickRef(title, summary, paragraphs) {
@@ -7421,7 +8378,7 @@
         initCharacterSheet();
         break;
       case "hex-map":
-        initHexMap();
+        initHexMapInfinite();
         break;
       case "dm-screen":
         initDmScreen();
