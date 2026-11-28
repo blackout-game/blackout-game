@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Rules — Welcome to the Blackout</title>
+  <meta name="description" content="Read the complete Welcome to the Blackout playtest with a searchable table of contents.">
+  <script src="theme.js"></script>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="rules" data-root="">
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <header class="site-header">
+    <button class="nav-toggle" type="button" aria-controls="primary-nav" aria-expanded="false">
+      <span class="nav-toggle__bar"></span>
+      <span class="visually-hidden">Toggle navigation</span>
+    </button>
+    <a class="brand" href="index.html">
+      <span class="brand__mark" aria-hidden="true">B</span>
+      <span class="brand__text">
+        <span class="brand__title">Welcome to the Blackout</span>
+        <span class="brand__subtitle">Rules reader</span>
+      </span>
+    </a>
+    <nav id="primary-nav" class="primary-nav" aria-label="Primary">
+      <a class="is-active" href="rules.html" aria-current="page">Rules</a>
+      <a href="archetypes/index.html">Archetypes</a>
+      <a href="bestiary.html">Bestiary</a>
+      <a href="character-sheet.html">Sheet</a>
+      <a href="hex-map.html">Hex map</a>
+      <a href="dm-screen.html">DM screen</a>
+    </nav>
+    <label class="search">
+      <span class="visually-hidden">Search chapters</span>
+      <input id="search" type="search" placeholder="Search chapters…" autocomplete="off" spellcheck="false">
+    </label>
+    <button class="nav-toggle nav-toggle--contents" type="button" data-sidebar-toggle
+      aria-controls="sidebar" aria-expanded="false">
+      <span class="nav-toggle__bar"></span>
+      <span class="visually-hidden">Toggle contents</span>
+    </button>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Table of contents">
+      <div class="sidebar__scroller">
+        <nav id="toc" class="toc"></nav>
+      </div>
+      <p class="sidebar__footer">
+        Dotted terms show definitions on hover; click to open the concept. Extracted from the 92-page playtest PDF.
+      </p>
+    </aside>
+
+    <main id="content" class="content" tabindex="-1">
+      <div id="chapter" class="chapter" aria-live="polite"></div>
+      <nav id="pager" class="pager" aria-label="Chapter navigation"></nav>
+      <footer class="site-footer">
+        <p>Welcome to the Blackout — Free Playtest Version 0.2. Fan-made digital reading edition.</p>
+      </footer>
+    </main>
+  </div>
+
+  <button id="to-top" class="to-top" type="button" aria-label="Back to top" hidden>↑</button>
+
+  <script src="data/book.js" defer></script>
+  <script src="data/glossary.js" defer></script>
+  <script src="site.js" defer></script>
+</body>
+</html>

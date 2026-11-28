@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Welcome to the Blackout — Free Playtest 0.2</title>
+  <meta name="description" content="A readable, searchable edition of Welcome to the Blackout Free Playtest Version 0.2, with archetypes, a bestiary, and table tools.">
+  <script src="theme.js"></script>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="home" data-root="">
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <header class="site-header">
+    <button class="nav-toggle" type="button" aria-controls="primary-nav" aria-expanded="false">
+      <span class="nav-toggle__bar"></span>
+      <span class="visually-hidden">Toggle navigation</span>
+    </button>
+    <a class="brand" href="index.html">
+      <span class="brand__mark" aria-hidden="true">B</span>
+      <span class="brand__text">
+        <span class="brand__title">Welcome to the Blackout</span>
+        <span class="brand__subtitle">Free Playtest Version 0.2</span>
+      </span>
+    </a>
+    <nav id="primary-nav" class="primary-nav" aria-label="Primary">
+      <a href="rules.html">Rules</a>
+      <a href="archetypes/index.html">Archetypes</a>
+      <a href="bestiary.html">Bestiary</a>
+      <a href="character-sheet.html">Sheet</a>
+      <a href="hex-map.html">Hex map</a>
+      <a href="dm-screen.html">DM screen</a>
+    </nav>
+  </header>
+
+  <main id="content" class="content home" tabindex="-1">
+    <section class="home-hero">
+      <div class="home-hero__copy">
+        <p class="chapter__kicker">A tabletop roleplaying game of survival, mutations, and the things in the dark</p>
+        <h1 class="home-hero__title">Welcome to the <em>Blackout</em></h1>
+        <p class="home-hero__lede">The sun went out. The world kept going. Play cartographers brave enough to map the ruins, scavenge what remains, and hold a safe zone together for one more cycle.</p>
+        <div class="quick-links">
+          <a class="button button--large" href="rules.html">Read the playtest</a>
+          <a class="button button--ghost" href="character-sheet.html">Open a character sheet</a>
+        </div>
+      </div>
+      <figure class="home-hero__art">
+        <img src="assets/cover.jpg" alt="Cover of Welcome to the Blackout" width="700" height="990">
+      </figure>
+    </section>
+
+    <section class="home-stats" aria-label="At a glance">
+      <div class="home-stat"><strong>4</strong><span>archetypes</span></div>
+      <div class="home-stat"><strong>41</strong><span>bestiary entries</span></div>
+      <div class="home-stat"><strong>14</strong><span>roll tables</span></div>
+      <div class="home-stat"><strong>92</strong><span>playtest pages</span></div>
+    </section>
+
+    <section class="home-section">
+      <h2 class="section-title">Start where you need to</h2>
+      <div class="home-grid">
+        <a class="home-card" href="rules.html">
+          <span class="page-tag">Reference · 92 pages</span>
+          <h3>Rules reader</h3>
+          <p>The complete playtest, chapter by chapter, with searchable contents and page citations.</p>
+        </a>
+        <a class="home-card" href="archetypes/index.html">
+          <span class="page-tag">Four paths</span>
+          <h3>Archetypes</h3>
+          <p>MERC, BRUTE, RANGER, and AGENT — what each is good at, and the abilities that keep them alive.</p>
+        </a>
+        <a class="home-card" href="bestiary.html">
+          <span class="page-tag">41 entries</span>
+          <h3>Bestiary</h3>
+          <p>Stat blocks, attacks, traits, and tension moves for beasts, humans, and demons of the Void.</p>
+        </a>
+        <a class="home-card" href="character-sheet.html">
+          <span class="page-tag">Guided creation</span>
+          <h3>Character sheet</h3>
+          <p>Build a cartographer step by step — mutation, origin, reason, archetype, training, attributes, and loadout — then save or export the sheet.</p>
+        </a>
+        <a class="home-card" href="hex-map.html">
+          <span class="page-tag">Browser tool</span>
+          <h3>Hex map</h3>
+          <p>Paint a 12 × 9 zone map, label points of interest, and roll zone types from the travel rules.</p>
+        </a>
+        <a class="home-card" href="dm-screen.html">
+          <span class="page-tag">Printable · d666</span>
+          <h3>DM screen</h3>
+          <p>Conditions, actions, encounters, travel, weather, loot, and session notes on one reference page.</p>
+        </a>
+        <a class="home-card" href="rules.html?chapter=cartographer-creation">
+          <span class="page-tag">p. 12</span>
+          <h3>Make a cartographer</h3>
+          <p>Go straight to creation rules: attributes, mutations, origins, archetypes, and training.</p>
+        </a>
+      </div>
+    </section>
+
+    <section class="home-section home-callout">
+      <div>
+        <h2 class="section-title">Use the book offline</h2>
+        <p>Every page is static HTML. The reader and sheets need no server. Tools save to this browser; export a JSON file to move a character, map, or DM screen to another machine.</p>
+      </div>
+      <div class="quick-links">
+        <a class="button button--ghost" href="dm-screen.html#dm-encounters">Roll an encounter</a>
+        <a class="button button--ghost" href="dm-screen.html">Print the DM screen</a>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <p>Welcome to the Blackout — Free Playtest Version 0.2. Fan-made digital reading edition.</p>
+    </footer>
+  </main>
+
+  <button id="to-top" class="to-top" type="button" aria-label="Back to top" hidden>↑</button>
+
+  <script src="data/book.js" defer></script>
+  <script src="data/glossary.js" defer></script>
+  <script src="site.js" defer></script>
+</body>
+</html>
+

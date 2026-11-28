@@ -1,0 +1,7446 @@
+/* Welcome to the Blackout — multi-page static site
+ * Reads site/data/book.js, produced by tools/build_data.py.
+ */
+(function () {
+  "use strict";
+
+  var BOOK = window.BOOK;
+  var RULES = window.BLACKOUT_RULES || null;
+  var GLOSSARY = window.GLOSSARY || [];
+  var body = document.body;
+  var PAGE = body.getAttribute("data-page") || "home";
+  var ROOT = body.getAttribute("data-root") || "";
+  var chapterEl = document.getElementById("chapter");
+  var pagerEl = document.getElementById("pager");
+  var tocEl = document.getElementById("toc");
+  var sidebarEl = document.getElementById("sidebar");
+  var navToggle = document.querySelector(".nav-toggle:not([data-sidebar-toggle])");
+  var primaryNav = document.getElementById("primary-nav");
+  var toTopEl = document.getElementById("to-top");
+
+  if (!BOOK || !Array.isArray(BOOK.chapters)) {
+    if (chapterEl) {
+      chapterEl.innerHTML =
+        '<h1 class="chapter__title">The book data could not be loaded.</h1>' +
+        '<p>Make sure <code>site/data/book.js</code> exists, then reload the page.</p>';
+    }
+    return;
+  }
+
+  var chapters = BOOK.chapters;
+  var chapterById = new Map();
+  var chapterIndex = new Map();
+  var partById = new Map();
+  var archetypeBySlug = new Map();
+  var bestiaryBySlug = new Map();
+  var bestiaryById = new Map();
+
+  chapters.forEach(function (chapter, index) {
+    chapterById.set(chapter.id, chapter);
+    chapterIndex.set(chapter.id, index);
+  });
+  (BOOK.parts || []).forEach(function (part) {
+    partById.set(part.id, part);
+  });
+  (BOOK.archetypes || []).forEach(function (archetype) {
+    archetypeBySlug.set(archetype.slug, archetype);
+  });
+  (BOOK.bestiary || []).forEach(function (monster) {
+    bestiaryBySlug.set(monster.slug, monster);
+    bestiaryById.set(monster.id, monster);
+  });
+
+  /* ---------- Helpers ---------- */
+
+  function make(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function el(tag, className, text, href) {
+    var node = make(tag, className, text);
+    if (href) node.href = href;
+    return node;
+  }
+
+  function unique(values) {
+    var seen = {};
+    return (values || []).filter(function (value) {
+      if (!value || seen[value]) return false;
+      seen[value] = true;
+      return true;
+    });
+  }
+
+  function slugify(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/&/g, " and ")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  var DICE_RE = /\b\d*d\d+(?:\s*[+-]\s*\d+)?\b/gi;
+  var INLINE_LABEL_RE = /^([A-Z][A-Z0-9 /()'’&-]{2,}:)\s*/;
+
+  function richText(text) {
+    var value = String(text === undefined || text === null ? "" : text);
+    var fragment = document.createDocumentFragment();
+    var label = value.match(INLINE_LABEL_RE);
+    if (label) {
+      fragment.appendChild(make("strong", "inline-label", label[1]));
+      value = value.slice(label[0].length);
+    }
+    var position = 0;
+    var match;
+    DICE_RE.lastIndex = 0;
+    while ((match = DICE_RE.exec(value))) {
+      if (match.index > position) {
+        fragment.appendChild(document.createTextNode(value.slice(position, match.index)));
+      }
+      fragment.appendChild(make("span", "dice", match[0]));
+      position = match.index + match[0].length;
+    }
+    if (position < value.length) {
+      fragment.appendChild(document.createTextNode(value.slice(position)));
+    }
+    return fragment;
+  }
+
+  function makeRich(tag, className, text) {
+    var node = make(tag, className);
+    node.appendChild(richText(text));
+    return node;
+  }
+
+  /* ---------- Glossary terms ---------- */
+
+  var termMatcher = null;
+  var termTooltipBound = false;
+
+  function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function glossaryMatcher() {
+    if (termMatcher || !GLOSSARY.length) return termMatcher;
+    var aliases = [];
+    var lookup = {};
+    GLOSSARY.forEach(function (item) {
+      (item.aliases || [item.term]).forEach(function (alias) {
+        var key = String(alias).toLowerCase();
+        if (!lookup[key]) {
+          lookup[key] = item;
+          aliases.push(String(alias));
+        }
+      });
+    });
+    aliases.sort(function (a, b) { return b.length - a.length; });
+    termMatcher = {
+      regex: new RegExp(
+        "(^|[^\\w])(" + aliases.map(escapeRegExp).join("|") + ")(?=$|[^\\w])",
+        "gi"
+      ),
+      lookup: lookup
+    };
+    return termMatcher;
+  }
+
+  function glossaryHref(item) {
+    if (item.chapter) return chapterHref(item.chapter);
+    if (item.page) return link(item.page);
+    return "#";
+  }
+
+  function ensureTermTooltip() {
+    var tooltip = document.getElementById("term-tooltip");
+    if (tooltip) return tooltip;
+    tooltip = make("div", "term-tooltip");
+    tooltip.id = "term-tooltip";
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.hidden = true;
+    body.appendChild(tooltip);
+    return tooltip;
+  }
+
+  function showTermTooltip(link) {
+    var tip = ensureTermTooltip();
+    var text = link.getAttribute("data-tip");
+    if (!text) return;
+    tip.textContent = text;
+    tip.hidden = false;
+    var rect = link.getBoundingClientRect();
+    var width = tip.offsetWidth;
+    var height = tip.offsetHeight;
+    var left = Math.min(
+      Math.max(8, rect.left + rect.width / 2 - width / 2),
+      window.innerWidth - width - 8
+    );
+    var top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - height - 8);
+    }
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+
+  function hideTermTooltip() {
+    var tip = document.getElementById("term-tooltip");
+    if (tip) tip.hidden = true;
+  }
+
+  function bindTermTooltip() {
+    if (termTooltipBound) return;
+    termTooltipBound = true;
+    document.addEventListener("mouseover", function (event) {
+      var link = event.target.closest(".term");
+      if (link) showTermTooltip(link);
+    });
+    document.addEventListener("mouseout", function (event) {
+      var link = event.target.closest(".term");
+      if (!link) return;
+      if (event.relatedTarget && link.contains(event.relatedTarget)) return;
+      hideTermTooltip();
+    });
+    document.addEventListener("focusin", function (event) {
+      var link = event.target.closest(".term");
+      if (link) showTermTooltip(link);
+    });
+    document.addEventListener("focusout", function (event) {
+      if (event.target.closest(".term")) hideTermTooltip();
+    });
+    window.addEventListener("scroll", hideTermTooltip, { passive: true });
+    window.addEventListener("resize", hideTermTooltip);
+  }
+
+  function annotateTextNode(node, matcher, seen) {
+    var text = node.nodeValue;
+    if (!text || text.length < 2) return;
+    var regex = matcher.regex;
+    regex.lastIndex = 0;
+    var match;
+    var position = 0;
+    var fragment = document.createDocumentFragment();
+    var linked = 0;
+    while ((match = regex.exec(text))) {
+      var start = match.index + match[1].length;
+      var end = start + match[2].length;
+      var item = matcher.lookup[match[2].toLowerCase()];
+      if (!item || seen[item.term]) continue;
+      seen[item.term] = true;
+      if (start > position) {
+        fragment.appendChild(document.createTextNode(text.slice(position, start)));
+      }
+      var linkNode = make("a", "term", match[2]);
+      linkNode.href = glossaryHref(item);
+      linkNode.setAttribute("data-tip", item.tip);
+      linkNode.setAttribute("aria-describedby", "term-tooltip");
+      fragment.appendChild(linkNode);
+      position = end;
+      linked += 1;
+    }
+    if (!linked) return;
+    if (position < text.length) {
+      fragment.appendChild(document.createTextNode(text.slice(position)));
+    }
+    node.parentNode.replaceChild(fragment, node);
+  }
+
+  function annotateGlossary(root) {
+    var matcher = glossaryMatcher();
+    if (!root || !matcher) return;
+    var seen = {};
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        var parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest(
+          "a,button,input,textarea,select,option,script,style,code,pre," +
+          "h1,h2,h3,h4,h5,h6,summary,label,.chip,.button,.term," +
+          ".page-header,.page-header__lede,.chapter__kicker,.chapter__title," +
+          ".creation-panel,.section-title,.archetype-card__kicker,.archetype-card__tagline," +
+          ".monster-card__kicker,.book-figure__caption," +
+          ".stat-block__name,.ability-card__name,.monster-card__name," +
+          ".archetype-card__name,.play-armor-readout"
+        )) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(function (node) {
+      annotateTextNode(node, matcher, seen);
+    });
+    bindTermTooltip();
+  }
+
+  function link(path) {
+    if (!ROOT) return path;
+    return ROOT.replace(/\/+$/, "") + "/" + String(path).replace(/^\/+/, "");
+  }
+
+  function pageRange(chapter) {
+    var end = chapter.pageEnd || chapter.page;
+    return end && end !== chapter.page
+      ? "pp. " + chapter.page + "–" + end
+      : "p. " + chapter.page;
+  }
+
+  function asset(name) {
+    return (BOOK.assets || []).find(function (item) {
+      return item.src.split("/").pop() === name;
+    });
+  }
+
+  function figure(name, extraClass) {
+    var item = asset(name);
+    if (!item) return null;
+    var fig = make("figure", "book-figure " + (extraClass || ""));
+    var img = make("img", "book-figure__image");
+    img.src = link(item.src);
+    img.alt = item.title;
+    img.loading = "lazy";
+    img.width = item.width;
+    img.height = item.height;
+    if (extraClass && extraClass.indexOf("book-figure--map") !== -1) {
+      var opener = el("a", "book-figure__zoom", "", link(item.src));
+      opener.target = "_blank";
+      opener.rel = "noopener";
+      opener.setAttribute("aria-label", "Open the full-size " + item.title);
+      opener.appendChild(img);
+      fig.appendChild(opener);
+    } else {
+      fig.appendChild(img);
+    }
+    var caption = make("figcaption", "book-figure__caption");
+    caption.appendChild(make("strong", "", item.title + ". "));
+    caption.appendChild(document.createTextNode(item.caption + " "));
+    caption.appendChild(make("span", "book-figure__page", "p. " + item.page));
+    fig.appendChild(caption);
+    return fig;
+  }
+
+  function dice(count, sides) {
+    var total = 0;
+    for (var i = 0; i < count; i += 1) {
+      total += 1 + Math.floor(Math.random() * sides);
+    }
+    return total;
+  }
+
+  function rollFormula(formula) {
+    if (!formula) return null;
+    var match = String(formula).match(/^(\d+)d(\d+)(?:\s*\+\s*(\d+))?$/);
+    if (!match) return null;
+    return dice(Number(match[1]), Number(match[2])) + Number(match[3] || 0);
+  }
+
+  function titleCase(text) {
+    return String(text).replace(/\w\S*/g, function (word) {
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    });
+  }
+
+  var TITLE_SMALL_WORDS = /\b(a|an|and|as|at|but|by|for|from|in|into|nor|of|on|or|over|per|the|to|vs|via|with)\b/gi;
+  var TITLE_EXCEPTIONS = {
+    gm: "GM", npc: "NPC", sz: "SZ", szr: "SZR", bod: "BOD",
+    agl: "AGL", sol: "SOL", wit: "WIT", mel: "MEL", bls: "BLS"
+  };
+
+  function displayTitle(value) {
+    var text = String(value === undefined || value === null ? "" : value).toLowerCase();
+    text = text.replace(/(^|[\s\-–—/])([a-z])/g, function (match, prefix, letter) {
+      return prefix + letter.toUpperCase();
+    });
+    text = text.replace(TITLE_SMALL_WORDS, function (word, _group, offset, whole) {
+      var before = whole.slice(0, offset).trim();
+      var after = whole.slice(offset + word.length).trim();
+      if (!before) return word;
+      return after ? word.toLowerCase() : word.charAt(0).toUpperCase() + word.slice(1);
+    });
+    text = text.replace(/\b(gm|npc|sz|szr|bod|agl|sol|wit|mel|bls)\b/gi,
+      function (word) { return TITLE_EXCEPTIONS[word.toLowerCase()] || word; });
+    text = text.replace(/\bb\.u\.l\.l\.e\.t\.s\b/g, "B.U.L.L.E.T.s");
+    return text;
+  }
+
+  /* ---------- Shell ---------- */
+
+  function initDisplayControls() {
+    var header = document.querySelector(".site-header");
+    if (!header) return;
+    var tools = make("div", "header-tools");
+
+    var themeButton = make("button", "icon-button theme-toggle");
+    themeButton.type = "button";
+
+    function syncThemeButton() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      themeButton.textContent = light ? "☀" : "☾";
+      themeButton.title = light ? "Switch to dark mode" : "Switch to light mode";
+      themeButton.setAttribute("aria-label", themeButton.title);
+    }
+
+    themeButton.addEventListener("click", function () {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      var next = light ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try {
+        window.localStorage.setItem("blackout.theme", next);
+      } catch (error) { /* ignore unavailable storage */ }
+      syncThemeButton();
+    });
+    syncThemeButton();
+    tools.appendChild(themeButton);
+
+    var widthButton = make("button", "icon-button width-toggle");
+    widthButton.type = "button";
+    function syncWidthButton() {
+      var wide = document.documentElement.getAttribute("data-width") === "wide";
+      widthButton.textContent = wide ? "⤡" : "⤢";
+      widthButton.title = wide ? "Use standard width" : "Use wide reading width";
+      widthButton.setAttribute("aria-label", widthButton.title);
+      widthButton.setAttribute("aria-pressed", String(wide));
+    }
+    widthButton.addEventListener("click", function () {
+      var wide = document.documentElement.getAttribute("data-width") === "wide";
+      var next = wide ? "normal" : "wide";
+      document.documentElement.setAttribute("data-width", next);
+      try {
+        window.localStorage.setItem("blackout.width", next);
+      } catch (error) { /* ignore unavailable storage */ }
+      syncWidthButton();
+    });
+    syncWidthButton();
+    tools.appendChild(widthButton);
+
+    header.appendChild(tools);
+  }
+
+  function initShell() {
+    initDisplayControls();
+    var titleTimer = null;
+    window.addEventListener("resize", function () {
+      window.clearTimeout(titleTimer);
+      titleTimer = window.setTimeout(fitPageTitle, 120);
+    });
+    if (navToggle && primaryNav) {
+      navToggle.addEventListener("click", function () {
+        var open = primaryNav.classList.toggle("primary-nav--open");
+        if (open && sidebarEl) sidebarEl.classList.remove("sidebar--open");
+        navToggle.setAttribute("aria-expanded", String(open));
+        body.classList.toggle("nav-open", open);
+      });
+      document.addEventListener("click", function (event) {
+        if (!primaryNav.classList.contains("primary-nav--open")) return;
+        if (primaryNav.contains(event.target) || navToggle.contains(event.target)) return;
+        primaryNav.classList.remove("primary-nav--open");
+        navToggle.setAttribute("aria-expanded", "false");
+        body.classList.remove("nav-open");
+      });
+    }
+
+    if (toTopEl) {
+      window.addEventListener("scroll", function () {
+        toTopEl.hidden = window.scrollY < 600;
+      }, { passive: true });
+      toTopEl.addEventListener("click", function () {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    }
+
+    document.querySelectorAll("[data-print]").forEach(function (button) {
+      button.addEventListener("click", function () { window.print(); });
+    });
+  }
+
+  /* ---------- Block rendering ---------- */
+
+  function renderBlocks(container, blocks) {
+    var i = 0;
+    while (i < blocks.length) {
+      var block = blocks[i];
+
+      if (block.type === "li") {
+        var listItems = [];
+        while (i < blocks.length && blocks[i].type === "li") {
+          listItems.push(blocks[i]);
+          i += 1;
+        }
+        container.appendChild(renderList(listItems));
+        continue;
+      }
+
+      if (block.type === "quote") {
+        var quotes = [];
+        while (i < blocks.length && blocks[i].type === "quote") {
+          quotes.push(blocks[i]);
+          i += 1;
+        }
+        container.appendChild(renderQuote(quotes));
+        continue;
+      }
+
+      switch (block.type) {
+        case "h":
+          var level = Math.min(6, Math.max(3, Number(block.level) || 3));
+          container.appendChild(make("h" + level, "book-heading", block.text || ""));
+          break;
+        case "table":
+          container.appendChild(renderTable(block));
+          break;
+        case "stats":
+          container.appendChild(renderStats(block));
+          break;
+        default:
+          if (block.text) {
+            var paragraphClass = block.kind ? "block--" + block.kind : "";
+            container.appendChild(makeRich("p", paragraphClass, block.text));
+          }
+      }
+      i += 1;
+    }
+  }
+
+  function renderQuote(quotes) {
+    var quote = make("blockquote");
+    quotes.forEach(function (item, index) {
+      var text = (item.text || "").trim();
+      if (!text) return;
+      if (index > 0 && /^[-–—]/.test(text)) {
+        quote.appendChild(makeRich("cite", "", text.replace(/^[-–—]\s*/, "")));
+      } else {
+        quote.appendChild(makeRich("p", "", text));
+      }
+    });
+    return quote;
+  }
+
+  function renderList(items) {
+    var root = make("ul", "book-list");
+    var stack = [{ level: 0, list: root, lastItem: null }];
+
+    items.forEach(function (block) {
+      var level = Math.max(0, Number(block.level) || 0);
+      var current = stack[stack.length - 1];
+
+      while (stack.length > 1 && level < current.level) {
+        stack.pop();
+        current = stack[stack.length - 1];
+      }
+      if (level > current.level && current.lastItem) {
+        var nested = make("ul", "book-list");
+        current.lastItem.appendChild(nested);
+        current = { level: level, list: nested, lastItem: null };
+        stack.push(current);
+      }
+      var item = makeRich("li", block.kind ? "block--" + block.kind : "", block.text || "");
+      current.list.appendChild(item);
+      current.lastItem = item;
+    });
+    return root;
+  }
+
+  function renderTable(block) {
+    var wrap = make("div", "table-wrap");
+    var table = make("table", "book-table");
+    if (block.page) table.appendChild(make("caption", "", "Table — p. " + block.page));
+
+    var header = Array.isArray(block.header) ? block.header : [];
+    var rows = Array.isArray(block.rows) ? block.rows : [];
+    var columns = header.length;
+    rows.forEach(function (row) {
+      if (Array.isArray(row) && row.length > columns) columns = row.length;
+    });
+
+    if (header.length) {
+      var thead = make("thead");
+      var headerRow = make("tr");
+      header.forEach(function (value) {
+        headerRow.appendChild(makeRich("th", "", String(value)));
+      });
+      thead.appendChild(headerRow);
+      table.appendChild(thead);
+    }
+
+    if (columns > 0) {
+      var tbody = make("tbody");
+      rows.forEach(function (row) {
+        var cells = Array.isArray(row) ? row : [row];
+        var tr = make("tr");
+        for (var column = 0; column < columns; column += 1) {
+          var value = cells[column];
+          tr.appendChild(makeRich("td", "", value === undefined || value === null ? "" : String(value)));
+        }
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+    }
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  function statValue(value) {
+    if (value === undefined || value === null || value === "") return "—";
+    return String(value);
+  }
+
+  function renderStats(block) {
+    var card = make("article", "stat-block");
+    card.setAttribute("aria-label", block.name + " stat block");
+    card.id = "stat-" + String(block.name || "creature").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+    var head = make("div", "stat-block__head");
+    head.appendChild(make("h4", "stat-block__name", displayTitle(block.name || "Creature")));
+    head.appendChild(make("span", "stat-block__page", "p. " + block.page));
+    card.appendChild(head);
+
+    var bodyEl = make("div", "stat-block__body");
+    var attributes = make("div", "stat-attributes");
+    ["BOD", "AGL", "SOL", "WIT"].forEach(function (key) {
+      var attribute = make("div", "stat-attribute");
+      attribute.appendChild(make("span", "stat-attribute__label", key));
+      attribute.appendChild(make("span", "stat-attribute__value",
+        statValue((block.attributes || {})[key])));
+      attributes.appendChild(attribute);
+    });
+    bodyEl.appendChild(attributes);
+
+    var meta = make("dl", "stat-meta");
+    [["Fatigue", block.fatigue], ["Defense", block.defense], ["Renown", block.renown]]
+      .forEach(function (entry) {
+        var row = make("div");
+        row.appendChild(make("dt", "", entry[0]));
+        row.appendChild(make("dd", "", statValue(entry[1])));
+        meta.appendChild(row);
+      });
+    bodyEl.appendChild(meta);
+
+    if (block.traits) {
+      var traits = make("p", "stat-traits");
+      traits.appendChild(make("span", "stat-traits__label", "Traits"));
+      traits.appendChild(document.createTextNode(block.traits));
+      bodyEl.appendChild(traits);
+    }
+    card.appendChild(bodyEl);
+    return card;
+  }
+
+  function pageHeader(kicker, title, lede) {
+    var header = make("header", "page-header");
+    if (kicker) header.appendChild(make("p", "chapter__kicker", kicker));
+    var heading = make("h1", "chapter__title", title);
+    header.appendChild(heading);
+    header.appendChild(make("hr", "chapter__rule"));
+    if (lede) header.appendChild(make("p", "page-header__lede", lede));
+    return header;
+  }
+
+  function fitPageTitle() {
+    var title = document.querySelector(".chapter__title");
+    if (!title) return;
+    title.style.fontSize = "";
+    title.style.whiteSpace = "nowrap";
+    var size = parseFloat(window.getComputedStyle(title).fontSize);
+    var minimum = 14;
+    while (size > minimum && title.scrollWidth > title.clientWidth) {
+      size -= 1;
+      title.style.fontSize = size + "px";
+    }
+    if (title.scrollWidth > title.clientWidth && window.innerWidth < 640) {
+      title.style.whiteSpace = "normal";
+      title.style.fontSize = "";
+    }
+  }
+
+
+
+  /* ---------- Rules reader ---------- */
+
+  function chapterHref(id) {
+    return link("rules.html?chapter=" + encodeURIComponent(id));
+  }
+  function buildSearchText(chapter) {
+    var parts = [chapter.title, chapter.partTitle || ""];
+    chapter.blocks.forEach(function (block) {
+      if (block.text) parts.push(block.text);
+      if (block.name) parts.push(block.name);
+      if (block.traits) parts.push(block.traits);
+      if (block.header) parts.push(block.header.join(" "));
+      if (block.rows) block.rows.forEach(function (row) { parts.push(row.join(" ")); });
+    });
+    return parts.join(" ").toLowerCase();
+  }
+
+  function buildToc() {
+    BOOK.parts.forEach(function (part) {
+      if (part.id === "bestiary") {
+        var bestiarySection = make("section", "toc__part");
+        bestiarySection.dataset.part = part.id;
+        bestiarySection.appendChild(make("p", "toc__part-title", part.title));
+        var bestiaryList = make("ul", "toc__list");
+        var bestiaryItem = make("li");
+        var bestiaryLink = make("a", "toc__link");
+        bestiaryLink.href = link("bestiary.html");
+        bestiaryLink.appendChild(make("span", "", "All creatures"));
+        bestiaryLink.appendChild(make("span", "toc__page", BOOK.bestiary.length + " entries"));
+        bestiaryItem.appendChild(bestiaryLink);
+        bestiaryList.appendChild(bestiaryItem);
+        bestiarySection.appendChild(bestiaryList);
+        tocEl.appendChild(bestiarySection);
+        return;
+      }
+      var section = make("section", "toc__part");
+      section.dataset.part = part.id;
+      section.appendChild(make("p", "toc__part-title", part.title));
+
+      var list = make("ul", "toc__list");
+      part.chapters.forEach(function (id) {
+        var chapter = chapterById.get(id);
+        if (!chapter || (chapter.group && chapter.group !== id)) return;
+
+        var item = make("li");
+        var chapterLink = make("a", "toc__link");
+        chapterLink.href = chapterHref(id);
+        chapterLink.dataset.chapter = id;
+        chapterLink.title = displayTitle(chapter.title);
+        chapterLink.appendChild(make("span", "", displayTitle(chapter.title)));
+        chapterLink.appendChild(make("span", "toc__page", "p. " + chapter.page));
+        item.appendChild(chapterLink);
+
+        var group = (BOOK.groups || []).find(function (candidate) {
+          return candidate.id === id;
+        });
+        if (group && group.chapters.length) {
+          var sublist = make("ul", "toc__sublist");
+          group.chapters.forEach(function (childId) {
+            var child = chapterById.get(childId);
+            if (!child) return;
+            var childLink = make("a", "toc__link toc__link--child");
+            childLink.href = chapterHref(childId);
+            childLink.dataset.chapter = childId;
+            childLink.title = displayTitle(child.title);
+            childLink.appendChild(make("span", "", displayTitle(child.title)));
+            childLink.appendChild(make("span", "toc__page", "p. " + child.page));
+            var childItem = make("li");
+            childItem.appendChild(childLink);
+            sublist.appendChild(childItem);
+          });
+          item.appendChild(sublist);
+        }
+        list.appendChild(item);
+      });
+      section.appendChild(list);
+      tocEl.appendChild(section);
+    });
+
+    var empty = make("p", "toc__empty", "No chapters match that search.");
+    empty.id = "toc-empty";
+    empty.hidden = true;
+    tocEl.appendChild(empty);
+  }
+
+  function setActiveChapter(id) {
+    tocEl.querySelectorAll(".toc__link").forEach(function (tocLink) {
+      var active = tocLink.dataset.chapter === id;
+      tocLink.classList.toggle("is-active", active);
+      if (active) tocLink.setAttribute("aria-current", "page");
+      else tocLink.removeAttribute("aria-current");
+    });
+  }
+
+  function initSearch() {
+    var searchEl = document.getElementById("search");
+    if (!searchEl) return;
+    chapters.forEach(function (chapter) {
+      chapter._searchText = buildSearchText(chapter);
+    });
+
+    function applyFilter() {
+      var query = searchEl.value.trim().toLowerCase();
+      var anyVisible = false;
+      tocEl.querySelectorAll(".toc__part").forEach(function (section) {
+        var visibleInPart = 0;
+        section.querySelectorAll(".toc__link").forEach(function (tocLink) {
+          var chapter = chapterById.get(tocLink.dataset.chapter);
+          if (!chapter) return;
+          var matches = !query || chapter._searchText.indexOf(query) !== -1;
+          tocLink.classList.toggle("is-hidden", !matches);
+          var item = tocLink.parentElement;
+          if (item.querySelector(".toc__sublist")) {
+            item.classList.remove("is-hidden");
+          } else {
+            item.classList.toggle("is-hidden", !matches);
+          }
+          if (matches) visibleInPart += 1;
+        });
+        section.classList.toggle("is-hidden", visibleInPart === 0);
+        if (visibleInPart > 0) anyVisible = true;
+      });
+      var empty = document.getElementById("toc-empty");
+      if (empty) empty.hidden = anyVisible || !query;
+    }
+
+    searchEl.addEventListener("input", applyFilter);
+    searchEl.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") {
+        searchEl.value = "";
+        applyFilter();
+        searchEl.blur();
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchEl.focus();
+        searchEl.select();
+      }
+    });
+  }
+
+
+
+  function closeNav() {
+    if (sidebarEl) sidebarEl.classList.remove("sidebar--open");
+    body.classList.remove("nav-open");
+    var sidebarToggle = document.querySelector("[data-sidebar-toggle]");
+    if (sidebarToggle) sidebarToggle.setAttribute("aria-expanded", "false");
+  }
+
+  function initSidebar() {
+    if (!sidebarEl) return;
+    var toggle = document.querySelector("[data-sidebar-toggle]");
+    if (!toggle) return;
+    toggle.addEventListener("click", function () {
+      var open = sidebarEl.classList.toggle("sidebar--open");
+      if (open && primaryNav) {
+        primaryNav.classList.remove("primary-nav--open");
+        navToggle.setAttribute("aria-expanded", "false");
+      }
+      body.classList.toggle("nav-open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    document.addEventListener("click", function (event) {
+      if (!sidebarEl.classList.contains("sidebar--open")) return;
+      if (sidebarEl.contains(event.target) || toggle.contains(event.target)) return;
+      closeNav();
+    });
+    sidebarEl.querySelectorAll(".toc__link").forEach(function (sidebarLink) {
+      sidebarLink.addEventListener("click", closeNav);
+    });
+  }
+
+  function slugId(text) {
+    return String(text).toLowerCase()
+      .replace(/&/g, " and ")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  function tagActionAnchors(container) {
+    (BOOK.dm && BOOK.dm.actions || []).forEach(function (action) {
+      var prefix = action.name + ":";
+      var found = Array.prototype.find.call(container.querySelectorAll("p"), function (paragraph) {
+        return paragraph.textContent.indexOf(prefix) === 0;
+      });
+      if (found) found.id = "action-" + slugId(action.name);
+    });
+  }
+
+  function renderSkillIndex() {
+    var section = make("section", "skill-index");
+    var skillsCard = make("section", "skill-index__card");
+    skillsCard.appendChild(make("h2", "section-title", "Skills"));
+
+    var group = (BOOK.groups || []).find(function (candidate) {
+      return candidate.id === "skill-descriptions-and-actions";
+    });
+    var list = make("ul", "skill-index__list");
+    (group ? group.chapters : []).forEach(function (id) {
+      var child = chapterById.get(id);
+      if (!child) return;
+      var item = make("li");
+      var link = make("a", "skill-index__link");
+      link.href = chapterHref(id);
+      link.appendChild(make("span", "", displayTitle(child.title)));
+      link.appendChild(make("span", "skill-index__meta", "p. " + child.page));
+      item.appendChild(link);
+      list.appendChild(item);
+    });
+    [["Melee (Small) / Melee (Large)", "weapons"],
+     ["Guns (Small) / Guns (Large)", "ranged-weapons"],
+     ["Archery", "ranged-weapons/archery"]].forEach(function (entry) {
+      var child = chapterById.get(entry[1]);
+      if (!child) return;
+      var item = make("li");
+      var link = make("a", "skill-index__link");
+      link.href = chapterHref(entry[1]);
+      link.appendChild(make("span", "", entry[0]));
+      link.appendChild(make("span", "skill-index__meta", "combat · p. " + child.page));
+      item.appendChild(link);
+      list.appendChild(item);
+    });
+    skillsCard.appendChild(list);
+
+    var actionsCard = make("section", "skill-index__card");
+    actionsCard.appendChild(make("h2", "section-title", "Actions"));
+    var actionList = make("ul", "skill-index__list");
+    (BOOK.dm && BOOK.dm.actions || []).forEach(function (action) {
+      var item = make("li");
+      var link = make("a", "skill-index__link");
+      link.href = chapterHref("major-and-minor-actions") + "#action-" + slugId(action.name);
+      link.appendChild(make("span", "", displayTitle(action.name)));
+      link.appendChild(make("span", "skill-index__meta", action.category));
+      item.appendChild(link);
+      actionList.appendChild(item);
+    });
+    actionsCard.appendChild(actionList);
+    actionsCard.appendChild(el("a", "button button--ghost skill-index__actions",
+      "Open the full action rules", chapterHref("major-and-minor-actions")));
+    skillsCard.appendChild(make("p", "skill-index__note",
+      "Combat skills are trained through the weapons chapters."));
+
+    section.appendChild(skillsCard);
+    section.appendChild(actionsCard);
+    return section;
+  }
+
+  function renderRulesChapter(chapter) {
+    chapterEl.replaceChildren();
+    if (chapter.part === "bestiary") {
+      var creature = bestiaryById.get(chapter.id);
+      if (creature) {
+        buildBestiaryEntry(creature, { back: false, showBestiaryLink: true });
+        document.title = displayTitle(creature.name) + " — Welcome to the Blackout";
+        return;
+      }
+    }
+    var kicker = make("p", "chapter__kicker");
+    var part = partById.get(chapter.part);
+    kicker.appendChild(make("span", "", part ? part.title : chapter.partTitle || "The Blackout"));
+    kicker.appendChild(make("span", "", pageRange(chapter)));
+    chapterEl.appendChild(kicker);
+
+    var title = make("h1", "chapter__title", displayTitle(chapter.title));
+    title.id = "chapter-title";
+    chapterEl.appendChild(title);
+    chapterEl.appendChild(make("hr", "chapter__rule"));
+
+    if (chapter.id === "preamble" ||
+        chapter.id === "the-zones" ||
+        /^the-zones\/1-/.test(chapter.id)) {
+      var map = figure("planefall-map.png", "book-figure--map");
+      if (map) chapterEl.appendChild(map);
+    } else if (chapter.id === "cartographer-creation") {
+      var sheet = figure("character-sheet.png", "book-figure--sheet");
+      if (sheet) chapterEl.appendChild(sheet);
+    }
+
+    renderBlocks(chapterEl, chapter.blocks);
+    if (chapter.id === "major-and-minor-actions") {
+      tagActionAnchors(chapterEl);
+    }
+    if (chapter.id === "skill-descriptions-and-actions") {
+      chapterEl.appendChild(renderSkillIndex());
+    }
+    renderPager(chapter);
+    document.title = displayTitle(chapter.title) + " — Welcome to the Blackout";
+  }
+
+  function renderRulesIndex() {
+    pagerEl.hidden = true;
+    pagerEl.replaceChildren();
+    chapterEl.replaceChildren();
+    chapterEl.appendChild(pageHeader(
+      "The complete playtest",
+      "Rules of the Blackout",
+      "Read the full playtest book, split into navigable chapters with the tables, stat blocks, and page references intact."
+    ));
+
+    var grid = make("div", "part-grid");
+    BOOK.parts.forEach(function (part) {
+      var card = make("a", "part-card");
+      if (part.id === "bestiary") {
+        card.href = link("bestiary.html");
+        card.appendChild(make("h2", "part-card__title", part.title));
+        card.appendChild(make("p", "part-card__desc", part.description || ""));
+        card.appendChild(make("span", "part-card__count", BOOK.bestiary.length + " creatures · open the bestiary"));
+        grid.appendChild(card);
+        return;
+      }
+      var first = part.chapters.map(function (id) { return chapterById.get(id); }).find(Boolean);
+      if (!first) return;
+      card.href = chapterHref(first.id);
+      card.appendChild(make("h2", "part-card__title", part.title));
+      card.appendChild(make("p", "part-card__desc", part.description || ""));
+      card.appendChild(make("span", "part-card__count", part.chapters.length + " chapters"));
+      grid.appendChild(card);
+    });
+    chapterEl.appendChild(grid);
+
+    var quick = make("section", "callout");
+    quick.appendChild(make("h2", "", "Quick tools"));
+    quick.appendChild(make("p", "", "The rules are the reference. These pages do the bookkeeping."));
+    var links = make("div", "quick-links");
+    [["character-sheet.html", "Character sheet"],
+     ["hex-map.html", "Hex map"],
+     ["dm-screen.html", "DM screen"],
+     ["dm-screen.html#dm-encounters", "Encounter roller"]].forEach(function (pair) {
+      links.appendChild(el("a", "button button--ghost", pair[1], link(pair[0])));
+    });
+    quick.appendChild(links);
+    chapterEl.appendChild(quick);
+    document.title = "Rules — Welcome to the Blackout";
+  }
+
+  function renderPager(chapter) {
+    var series = chapter.group
+      ? chapters.filter(function (candidate) { return candidate.group === chapter.group; })
+      : chapters.filter(function (candidate) { return !candidate.group; });
+    var index = series.map(function (candidate) { return candidate.id; }).indexOf(chapter.id);
+    var prev = series[index - 1];
+    var next = series[index + 1];
+    pagerEl.replaceChildren();
+    pagerEl.hidden = !prev && !next;
+
+    if (prev) {
+      var prevLink = make("a", "pager__prev");
+      prevLink.href = chapterHref(prev.id);
+      prevLink.appendChild(make("span", "pager__label", "Previous"));
+      prevLink.appendChild(make("span", "pager__title", displayTitle(prev.title)));
+      pagerEl.appendChild(prevLink);
+    } else {
+      pagerEl.appendChild(make("span"));
+    }
+
+    if (next) {
+      var nextLink = make("a", "pager__next");
+      nextLink.href = chapterHref(next.id);
+      nextLink.appendChild(make("span", "pager__label", "Next"));
+      nextLink.appendChild(make("span", "pager__title", displayTitle(next.title)));
+      pagerEl.appendChild(nextLink);
+    }
+  }
+
+  function initTocScroll() {
+    var scroller = document.querySelector(".sidebar__scroller");
+    if (!scroller) return;
+    var key = "blackout.toc.scroll";
+    var saved = 0;
+    try {
+      saved = Number(window.sessionStorage.getItem(key)) || 0;
+    } catch (error) {
+      saved = 0;
+    }
+    if (saved > 0) {
+      window.requestAnimationFrame(function () {
+        scroller.scrollTop = saved;
+      });
+    }
+    var frame = null;
+    function remember() {
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(function () {
+        try {
+          window.sessionStorage.setItem(key, String(scroller.scrollTop));
+        } catch (error) { /* ignore unavailable storage */ }
+      });
+    }
+    scroller.addEventListener("scroll", remember, { passive: true });
+    scroller.querySelectorAll(".toc__link").forEach(function (tocLink) {
+      tocLink.addEventListener("click", function () {
+        try {
+          window.sessionStorage.setItem(key, String(scroller.scrollTop));
+        } catch (error) { /* ignore unavailable storage */ }
+      });
+    });
+  }
+
+  function initRules() {
+    buildToc();
+    initTocScroll();
+    initSearch();
+    initSidebar();
+    var id = new URLSearchParams(window.location.search).get("chapter");
+    var chapter = id ? chapterById.get(id) : null;
+    if (chapter) {
+      renderRulesChapter(chapter);
+      setActiveChapter(id);
+    } else {
+      renderRulesIndex();
+      setActiveChapter("");
+    }
+    if (window.location.hash) {
+      window.requestAnimationFrame(function () {
+        var target;
+        try {
+          target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+        } catch (error) {
+          target = null;
+        }
+        if (target) target.scrollIntoView({ block: "start" });
+        else window.scrollTo(0, 0);
+      });
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  /* ---------- Archetypes ---------- */
+
+  function archetypeHref(slug) {
+    return link("archetypes/" + slug + ".html");
+  }
+
+  function initArchetypes() {
+    var archetypes = BOOK.archetypes || [];
+    chapterEl.appendChild(pageHeader(
+      "Four ways to survive",
+      "Archetypes of the Blackout",
+      "Your archetype is the shape of your competence: the skills you trained, the fatigue you can carry, and the tricks that keep you breathing."
+    ));
+
+    var grid = make("div", "archetype-grid");
+    archetypes.forEach(function (archetype) {
+      var card = make("a", "archetype-card");
+      card.href = archetypeHref(archetype.slug);
+      card.appendChild(make("p", "archetype-card__kicker",
+        (archetype.keyStats || []).join(" · ") + " · p. " + archetype.page));
+      card.appendChild(make("h2", "archetype-card__name", displayTitle(archetype.name)));
+      card.appendChild(make("p", "archetype-card__tagline", archetype.tagline));
+      var meta = make("div", "archetype-card__meta");
+      meta.appendChild(make("span", "chip", "Fatigue " + archetype.fatigue.base +
+        " + " + archetype.fatigue.perBody + "×BOD"));
+      meta.appendChild(make("span", "chip", archetype.abilities.length + " abilities"));
+      card.appendChild(meta);
+      grid.appendChild(card);
+    });
+    chapterEl.appendChild(grid);
+
+    var callout = make("section", "callout");
+    callout.appendChild(make("h2", "", "Put it on a sheet"));
+    callout.appendChild(make("p", "", "Open a blank cartographer sheet, or start with an archetype pre-filled."));
+    var links = make("div", "quick-links");
+    links.appendChild(el("a", "button", "Blank character sheet", link("character-sheet.html")));
+    archetypes.forEach(function (archetype) {
+      links.appendChild(el("a", "button button--ghost", displayTitle(archetype.name),
+        link("character-sheet.html?archetype=" + archetype.slug)));
+    });
+    callout.appendChild(links);
+    chapterEl.appendChild(callout);
+    document.title = "Archetypes — Welcome to the Blackout";
+  }
+
+  function abilitySourceLabel(ability) {
+    var source = ability.source;
+    if (!source) return "";
+    var range = source.pageEnd && source.pageEnd !== source.page
+      ? "pp. " + source.page + "–" + source.pageEnd
+      : "p. " + source.page;
+    return source.name + " · " + range;
+  }
+
+  function appendAbilityDetails(card, ability) {
+    if (ability.details && ability.details.length) {
+      var details = make("div", "ability-card__details");
+      ability.details.forEach(function (detail) {
+        if (!detail.text) return;
+        details.appendChild(make("p", "ability-card__detail",
+          (detail.type === "li" ? "• " : "") + detail.text));
+      });
+      card.appendChild(details);
+    }
+    if (ability.options && ability.options.length) {
+      var options = make("div", "ability-card__options");
+      options.appendChild(make("p", "ability-card__options-title",
+        ability.optionMode === "one" ? "Choose one" : "Options"));
+      ability.options.forEach(function (option) {
+        var item = make("article", "ability-option");
+        item.appendChild(make("h4", "ability-option__name",
+          option.displayName || option.name));
+        item.appendChild(make("p", "", option.text));
+        options.appendChild(item);
+      });
+      card.appendChild(options);
+    }
+  }
+
+  function abilityCard(ability, opts) {
+    var options = opts || {};
+    var card = make("article", "ability-card ability-card--" + (ability.kind || "active"));
+    if (ability.chosenOption) card.classList.add("ability-card--chosen");
+    var head = make("div", "ability-card__head");
+    head.appendChild(make("h3", "ability-card__name",
+      ability.displayName || titleCase(ability.name || "Ability")));
+    head.appendChild(make("span", "chip chip--type",
+      ability.type || titleCase(ability.kind || "ability")));
+    card.appendChild(head);
+    var sourceLabel = abilitySourceLabel(ability);
+    if (sourceLabel) {
+      card.appendChild(make("p", "ability-card__source", sourceLabel));
+    }
+    if (ability.chosenOption) {
+      var chosen = make("p", "ability-card__chosen");
+      chosen.appendChild(make("strong", "", "Chosen: "));
+      chosen.appendChild(document.createTextNode(
+        ability.chosenOption.displayName || ability.chosenOption.name));
+      card.appendChild(chosen);
+    }
+    card.appendChild(make("p", "ability-card__description",
+      ability.description || ability.summary || ""));
+    if (!options.compact && !options.skipOptions) appendAbilityDetails(card, ability);
+    return card;
+  }
+
+  function initArchetypePage() {
+    var slug = body.getAttribute("data-slug");
+    var archetype = archetypeBySlug.get(slug);
+    if (!archetype) {
+      chapterEl.appendChild(pageHeader("Not found", "That archetype is not in the Blackout.",
+        "Return to the archetype index to choose another path."));
+      return;
+    }
+    var list = BOOK.archetypes || [];
+    var index = list.map(function (item) { return item.slug; }).indexOf(slug);
+    var chapter = chapterById.get(archetype.id);
+
+    var header = make("header", "page-header archetype-hero");
+    header.appendChild(make("p", "chapter__kicker",
+      "Archetype · " + pageRange(archetype)));
+    header.appendChild(make("h1", "chapter__title", displayTitle(archetype.name)));
+    header.appendChild(make("hr", "chapter__rule"));
+    header.appendChild(make("p", "page-header__lede", archetype.tagline));
+    var actions = make("div", "quick-links");
+    actions.appendChild(el("a", "button", "Build this cartographer",
+      link("character-sheet.html?archetype=" + slug)));
+    if (chapter) actions.appendChild(el("a", "button button--ghost", "Read in the book",
+      chapterHref(chapter.id)));
+    header.appendChild(actions);
+    chapterEl.appendChild(header);
+
+    var facts = make("dl", "fact-grid");
+    [["Key Stats", (archetype.keyStats || []).join(" & ")],
+     ["Suggested array", archetype.suggestedArray],
+     ["Fatigue", archetype.fatigue.text],
+     ["Training", archetype.training]].forEach(function (entry) {
+      var fact = make("div", "fact");
+      fact.appendChild(make("dt", "", entry[0]));
+      fact.appendChild(make("dd", "", entry[1] || "—"));
+      facts.appendChild(fact);
+    });
+    chapterEl.appendChild(facts);
+
+    chapterEl.appendChild(make("h2", "section-title", "Abilities"));
+    var abilities = make("div", "ability-list");
+    archetype.abilities.forEach(function (ability) {
+      abilities.appendChild(abilityCard(ability));
+    });
+    chapterEl.appendChild(abilities);
+
+    if (chapter) {
+      var details = make("details", "source-details");
+      details.appendChild(make("summary", "", "Full playtest text · " + pageRange(chapter)));
+      renderBlocks(details, chapter.blocks);
+      chapterEl.appendChild(details);
+    }
+
+    var pager = make("nav", "card-pager");
+    pager.setAttribute("aria-label", "Archetypes");
+    var prev = list[index - 1];
+    var next = list[index + 1];
+    if (prev) pager.appendChild(el("a", "pager__prev",
+      "← " + displayTitle(prev.name), archetypeHref(prev.slug)));
+    if (next) pager.appendChild(el("a", "pager__next",
+      displayTitle(next.name) + " →", archetypeHref(next.slug)));
+    if (prev || next) chapterEl.appendChild(pager);
+
+    document.title = displayTitle(archetype.name) + " — Welcome to the Blackout";
+  }
+
+
+  /* ---------- Bestiary ---------- */
+
+  function bestiaryHref(slug) {
+    return link("bestiary.html?creature=" + encodeURIComponent(slug));
+  }
+
+  function monsterAttributes(monster) {
+    var wrap = make("div", "monster-card__stats");
+    ["BOD", "AGL", "SOL", "WIT"].forEach(function (key) {
+      var stat = make("span", "monster-card__stat");
+      stat.appendChild(make("span", "monster-card__stat-label", key));
+      stat.appendChild(make("span", "monster-card__stat-value",
+        statValue((monster.attributes || {})[key])));
+      wrap.appendChild(stat);
+    });
+    return wrap;
+  }
+
+  function monsterCard(monster) {
+    var card = make("a", "monster-card");
+    card.href = bestiaryHref(monster.slug);
+    card.dataset.kind = monster.kind;
+    card.appendChild(make("p", "monster-card__kicker",
+      monster.kindLabel + (monster.subtype ? " · " + monster.subtype : "") + " · p. " + monster.page));
+    card.appendChild(make("h2", "monster-card__name", displayTitle(monster.name)));
+    card.appendChild(monsterAttributes(monster));
+    var meta = make("div", "monster-card__meta");
+    meta.appendChild(make("span", "chip", "Renown " + statValue(monster.renown)));
+    meta.appendChild(make("span", "chip", "Fatigue " + statValue(monster.fatigue)));
+    meta.appendChild(make("span", "chip", "Defense " + statValue(monster.defense)));
+    card.appendChild(meta);
+    return card;
+  }
+
+  function initBestiaryIndex() {
+    var monsters = BOOK.bestiary || [];
+    chapterEl.appendChild(pageHeader(
+      "Every thing that wants you dead",
+      "Bestiary",
+      "Stat blocks, traits, attacks, and tension moves for the human(oid)s, beasts, and demons of the Blackout."
+    ));
+
+    var controls = make("div", "filter-bar");
+    var search = make("input", "input filter-bar__search");
+    search.type = "search";
+    search.placeholder = "Search by name, trait, or attack…";
+    search.setAttribute("aria-label", "Search the bestiary");
+    controls.appendChild(search);
+
+    var chips = make("div", "chips");
+    [["all", "All " + monsters.length], ["humanoid", "Human(oid)s"],
+     ["beast", "Beasts"], ["demon", "Demons"]].forEach(function (pair, index) {
+      var button = make("button", "chip chip--button" + (index === 0 ? " is-active" : ""), pair[1]);
+      button.type = "button";
+      button.dataset.kind = pair[0];
+      chips.appendChild(button);
+    });
+    controls.appendChild(chips);
+
+    var views = make("div", "bestiary-views");
+    var cardsButton = make("button", "chip chip--button is-active", "Cards");
+    cardsButton.type = "button";
+    var tableButton = make("button", "chip chip--button", "Table");
+    tableButton.type = "button";
+    views.appendChild(cardsButton);
+    views.appendChild(tableButton);
+    controls.appendChild(views);
+    chapterEl.appendChild(controls);
+
+    var grid = make("div", "monster-grid");
+    monsters.forEach(function (monster) { grid.appendChild(monsterCard(monster)); });
+    chapterEl.appendChild(grid);
+
+    var tableWrap = make("div", "table-wrap bestiary-table-wrap");
+    tableWrap.hidden = true;
+    var table = make("table", "bestiary-table");
+    var columns = [
+      { key: "name", label: "Name", value: function (monster) { return displayTitle(monster.name); } },
+      { key: "kind", label: "Type", value: function (monster) { return monster.kindLabel; } },
+      { key: "page", label: "Page", value: function (monster) { return monster.page; } },
+      { key: "renown", label: "Renown", value: function (monster) { return monster.renown; } },
+      { key: "bod", label: "BOD", value: function (monster) { return monster.attributes.BOD; } },
+      { key: "agl", label: "AGL", value: function (monster) { return monster.attributes.AGL; } },
+      { key: "sol", label: "SOL", value: function (monster) { return monster.attributes.SOL; } },
+      { key: "wit", label: "WIT", value: function (monster) { return monster.attributes.WIT; } },
+      { key: "fatigue", label: "Fatigue", value: function (monster) { return monster.fatigue; } },
+      { key: "defense", label: "Defense", value: function (monster) { return monster.defense; } }
+    ];
+    var thead = make("thead");
+    var headerRow = make("tr");
+    columns.forEach(function (column) {
+      var th = make("th", "", column.label);
+      th.dataset.sort = column.key;
+      headerRow.appendChild(th);
+    });
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+    var tbody = make("tbody");
+
+    function rowText(monster) {
+      return [monster.name, monster.kindLabel, monster.subtype, monster.page,
+        monster.renown, monster.attributes.BOD, monster.attributes.AGL,
+        monster.attributes.SOL, monster.attributes.WIT, monster.fatigue,
+        monster.defense].join(" ").toLowerCase();
+    }
+
+    var sortKey = "name";
+    var sortAsc = true;
+    function renderTable() {
+      tbody.replaceChildren();
+      var ordered = monsters.slice().sort(function (a, b) {
+        var column = columns.find(function (item) { return item.key === sortKey; });
+        var av = column.value(a);
+        var bv = column.value(b);
+        if (typeof av === "number" || typeof bv === "number") {
+          return sortAsc ? (Number(av) - Number(bv)) : (Number(bv) - Number(av));
+        }
+        return sortAsc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
+      });
+      ordered.forEach(function (monster) {
+        var tr = make("tr");
+        tr.dataset.kind = monster.kind;
+        tr.dataset.text = rowText(monster);
+        columns.forEach(function (column) {
+          var td = make("td");
+          if (column.key === "name") {
+            td.appendChild(el("a", "bestiary-table__link", displayTitle(monster.name), bestiaryHref(monster.slug)));
+          } else {
+            td.textContent = statValue(column.value(monster));
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    }
+    renderTable();
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    chapterEl.appendChild(tableWrap);
+
+    var empty = make("p", "empty-state", "No creatures match those filters.");
+    empty.hidden = true;
+    chapterEl.appendChild(empty);
+
+    var activeKind = "all";
+    var activeView = "cards";
+    function applyFilter() {
+      var query = search.value.trim().toLowerCase();
+      var visible = 0;
+      grid.querySelectorAll(".monster-card").forEach(function (card) {
+        var matchesKind = activeKind === "all" || card.dataset.kind === activeKind;
+        var matchesQuery = !query || card.textContent.toLowerCase().indexOf(query) !== -1;
+        card.hidden = !(matchesKind && matchesQuery);
+        if (!card.hidden && activeView === "cards") visible += 1;
+      });
+      tbody.querySelectorAll("tr").forEach(function (row) {
+        var matchesKind = activeKind === "all" || row.dataset.kind === activeKind;
+        var matchesQuery = !query || row.dataset.text.indexOf(query) !== -1;
+        row.hidden = !(matchesKind && matchesQuery);
+        if (!row.hidden && activeView === "table") visible += 1;
+      });
+      empty.hidden = visible > 0;
+    }
+
+    function setView(view) {
+      activeView = view;
+      cardsButton.classList.toggle("is-active", view === "cards");
+      tableButton.classList.toggle("is-active", view === "table");
+      grid.hidden = view !== "cards";
+      tableWrap.hidden = view !== "table";
+      applyFilter();
+    }
+
+    cardsButton.addEventListener("click", function () { setView("cards"); });
+    tableButton.addEventListener("click", function () { setView("table"); });
+
+    headerRow.addEventListener("click", function (event) {
+      var th = event.target.closest("th");
+      if (!th) return;
+      var key = th.dataset.sort;
+      if (sortKey === key) sortAsc = !sortAsc;
+      else { sortKey = key; sortAsc = true; }
+      columns.forEach(function (column) {
+        var cell = headerRow.querySelector('th[data-sort="' + column.key + '"]');
+        cell.classList.toggle("is-sorted", column.key === sortKey);
+        cell.classList.toggle("is-sorted-asc", column.key === sortKey && sortAsc);
+        cell.classList.toggle("is-sorted-desc", column.key === sortKey && !sortAsc);
+      });
+      renderTable();
+      applyFilter();
+    });
+
+    search.addEventListener("input", applyFilter);
+    chips.addEventListener("click", function (event) {
+      var button = event.target.closest(".chip--button");
+      if (!button) return;
+      activeKind = button.dataset.kind;
+      chips.querySelectorAll(".chip--button").forEach(function (chip) {
+        chip.classList.toggle("is-active", chip === button);
+      });
+      applyFilter();
+    });
+    document.title = "Bestiary — Welcome to the Blackout";
+  }
+
+
+  function splitNamedLines(lines) {
+    return (lines || []).map(function (line) {
+      var index = line.indexOf(":");
+      if (index > 0) {
+        return { name: line.slice(0, index).trim(), text: line.slice(index + 1).trim() };
+      }
+      return { name: "", text: line };
+    });
+  }
+
+  function buildBestiaryEntry(monster, opts) {
+    opts = opts || {};
+    var header = make("header", "page-header");
+    header.appendChild(make("p", "chapter__kicker",
+      "Bestiary · " + monster.kindLabel + (monster.subtype ? " · " + monster.subtype : "") +
+      " · p. " + monster.page));
+    header.appendChild(make("h1", "chapter__title", displayTitle(monster.name)));
+    header.appendChild(make("hr", "chapter__rule"));
+    if (monster.summary) header.appendChild(make("p", "page-header__lede", monster.summary));
+    var actions = make("div", "quick-links");
+    if (opts.back) actions.appendChild(el("a", "button button--ghost", "← All creatures", link("bestiary.html")));
+    if (opts.showBestiaryLink) actions.appendChild(el("a", "button button--ghost", "Open in the bestiary", bestiaryHref(monster.slug)));
+    header.appendChild(actions);
+    chapterEl.appendChild(header);
+
+    var band = make("div", "bestiary-band");
+    [["BOD", monster.attributes.BOD], ["AGL", monster.attributes.AGL],
+     ["SOL", monster.attributes.SOL], ["WIT", monster.attributes.WIT],
+     ["Fatigue", monster.fatigue], ["Defense", monster.defense],
+     ["Renown", monster.renown]].forEach(function (entry) {
+      var cell = make("div", "bestiary-band__item");
+      cell.appendChild(make("span", "bestiary-band__label", entry[0]));
+      cell.appendChild(make("strong", "bestiary-band__value", statValue(entry[1])));
+      band.appendChild(cell);
+    });
+    chapterEl.appendChild(band);
+    if (monster.traits) {
+      var traits = make("p", "bestiary-traits");
+      traits.appendChild(make("strong", "", "Traits · "));
+      traits.appendChild(document.createTextNode(monster.traits));
+      chapterEl.appendChild(traits);
+    }
+
+    var layout = make("div", "bestiary-entry");
+    var main = make("div", "bestiary-entry__main");
+
+    [["Abilities", monster.abilities, ""],
+     ["Occult", monster.occult, " ability-card--occult"]].forEach(function (section) {
+      if (!section[1].length) return;
+      main.appendChild(make("h2", "section-title", section[0]));
+      var list = make("div", "ability-list");
+      splitNamedLines(section[1]).forEach(function (ability) {
+        var card = make("article", "ability-card" + section[2]);
+        if (ability.name) card.appendChild(make("h3", "ability-card__name", ability.name));
+        card.appendChild(make("p", "", ability.text));
+        list.appendChild(card);
+      });
+      main.appendChild(list);
+    });
+
+    [["Attacks", monster.attacks], ["Tension moves", monster.tension]].forEach(function (section) {
+      if (!section[1].length) return;
+      main.appendChild(make("h2", "section-title", section[0]));
+      var list = make("ul", "attack-list");
+      section[1].forEach(function (line) { list.appendChild(make("li", "", line)); });
+      main.appendChild(list);
+    });
+    layout.appendChild(main);
+
+    var aside = make("aside", "bestiary-entry__aside");
+    var uses = [];
+    (BOOK.encounters.tables || []).forEach(function (table) {
+      table.rows.forEach(function (row) {
+        if (row.creature === monster.slug) {
+          uses.push({ table: table.label, roll: row.roll, text: row.text });
+        }
+      });
+    });
+    if (uses.length) {
+      var panel = make("section", "side-panel");
+      panel.appendChild(make("h2", "", "In the encounter tables"));
+      uses.slice(0, 8).forEach(function (use) {
+        var item = make("div", "side-panel__item");
+        item.appendChild(make("span", "chip", use.table + " · " + use.roll));
+        item.appendChild(make("p", "", use.text));
+        panel.appendChild(item);
+      });
+      panel.appendChild(el("a", "button button--ghost", "Open encounter roller",
+        link("dm-screen.html?table=" + encodeURIComponent(uses[0].table) + "#dm-encounters")));
+      aside.appendChild(panel);
+    }
+    if (monster.aliases.length > 1) {
+      var aliasPanel = make("section", "side-panel");
+      aliasPanel.appendChild(make("h2", "", "Also called"));
+      aliasPanel.appendChild(make("p", "", monster.aliases.join(" · ")));
+      aside.appendChild(aliasPanel);
+    }
+    layout.appendChild(aside);
+    chapterEl.appendChild(layout);
+
+    if (opts.pager) {
+      var monsters = BOOK.bestiary || [];
+      var index = monsters.map(function (item) { return item.slug; }).indexOf(monster.slug);
+      var pager = make("nav", "card-pager");
+      pager.setAttribute("aria-label", "Bestiary");
+      var prev = monsters[index - 1];
+      var next = monsters[index + 1];
+      if (prev) pager.appendChild(el("a", "pager__prev", "← " + displayTitle(prev.name), bestiaryHref(prev.slug)));
+      if (next) pager.appendChild(el("a", "pager__next", displayTitle(next.name) + " →", bestiaryHref(next.slug)));
+      if (prev || next) chapterEl.appendChild(pager);
+    }
+  }
+
+  function initBestiaryEntry() {
+    var slug = new URLSearchParams(window.location.search).get("creature");
+    var monster = slug ? bestiaryBySlug.get(slug) : null;
+    if (!monster) {
+      chapterEl.appendChild(pageHeader("Not found", "That creature is not in the bestiary.",
+        "Return to the bestiary index to browse every stat block."));
+      return;
+    }
+    buildBestiaryEntry(monster, { back: true, pager: true, showBestiaryLink: false });
+    document.title = displayTitle(monster.name) + " — Bestiary — Welcome to the Blackout";
+  }
+
+
+  /* ---------- Character sheet ---------- */
+
+  var SHEET_KEY = "blackout.character.v1";
+  var CREATION_KEY = "blackout.character-creation.v1";
+  var DM_KEY = "blackout.dm-screen.v1";
+  var ATTR_KEYS = ["BOD", "AGL", "SOL", "WIT", "MEL", "BLS"];
+  var CREATION_STEPS = [
+    { id: "name", label: "Name", title: "Who is left?" },
+    { id: "mutation", label: "Mutation", title: "Choose a mutation" },
+    { id: "origin", label: "Origin", title: "Choose an origin" },
+    { id: "reason", label: "Reason", title: "Choose a reason" },
+    { id: "archetype", label: "Archetype", title: "Choose an archetype" },
+    { id: "training", label: "Training", title: "Assign training" },
+    { id: "attributes", label: "Attributes", title: "Determine attributes" },
+    { id: "loadout", label: "Loadout", title: "Choose a loadout" },
+    { id: "review", label: "Review", title: "Review your cartographer" }
+  ];
+  var REASON_OPTIONS = [
+    { name: "Survival", attr: "BOD", attrName: "Body" },
+    { name: "Exploration", attr: "AGL", attrName: "Agility" },
+    { name: "Community", attr: "WIT", attrName: "Wits" },
+    { name: "Understanding", attr: "SOL", attrName: "Soul" },
+    { name: "Power", attr: "MEL", attrName: "Melee" },
+    { name: "The Hunt", attr: "BLS", attrName: "Ballistics" }
+  ];
+
+  function sheetField(label, input, hint) {
+    var wrapper = make("label", "field");
+    wrapper.appendChild(make("span", "field__label", label));
+    wrapper.appendChild(input);
+    if (hint) wrapper.appendChild(make("span", "field__hint", hint));
+    return wrapper;
+  }
+
+  function sheetInput(name, type, placeholder, value) {
+    var input = make("input", "input");
+    input.name = name;
+    input.type = type || "text";
+    if (placeholder) input.placeholder = placeholder;
+    if (value !== undefined) input.value = value;
+    return input;
+  }
+
+  function sheetTextarea(name, rows, placeholder) {
+    var input = make("textarea", "input");
+    input.name = name;
+    input.rows = rows || 3;
+    if (placeholder) input.placeholder = placeholder;
+    return input;
+  }
+
+  function sheetSection(form, title, fields) {
+    var section = make("section", "sheet-section");
+    section.appendChild(make("h2", "sheet-section__title", title));
+    var grid = make("div", "sheet-grid");
+    fields.forEach(function (field) { grid.appendChild(field); });
+    section.appendChild(grid);
+    form.appendChild(section);
+    return section;
+  }
+
+  function weaponCatalog() {
+    var sources = [
+      ["melee-weapons", "MEL", "Melee"],
+      ["ranged-weapons/pistol", "BLS", "Pistol"],
+      ["ranged-weapons/buck", "BLS", "Buck"],
+      ["ranged-weapons/rifle", "BLS", "Rifle"],
+      ["ranged-weapons/flare", "BLS", "Flare"],
+      ["ranged-weapons/archery", "BLS", "Archery"],
+      ["ranged-weapons/misc", "BLS", "Misc"],
+      ["rare-weapons", "BLS", "Rare"]
+    ];
+    var catalog = [];
+    sources.forEach(function (source) {
+      var chapter = chapterById.get(source[0]);
+      if (!chapter) return;
+      chapter.blocks.forEach(function (block) {
+        if (block.type !== "table") return;
+        var header = block.header || [];
+        var nameIndex = header.indexOf("NAME");
+        var tagsIndex = header.indexOf("TAGS");
+        var limitIndex = header.indexOf("LIMIT");
+        var damageIndex = header.indexOf("DAMAGE xHITS");
+        if (nameIndex === -1 || damageIndex === -1) return;
+        block.rows.forEach(function (row) {
+          catalog.push({
+            name: row[nameIndex] || "",
+            skill: source[1],
+            limit: limitIndex === -1 ? "" : row[limitIndex] || "",
+            damage: row[damageIndex] || "",
+            tags: tagsIndex === -1 ? "" : row[tagsIndex] || "",
+            category: source[2]
+          });
+        });
+      });
+    });
+    return catalog;
+  }
+
+  function initCharacterSheet() {
+    var archetypes = BOOK.archetypes || [];
+    var selectedSlug = new URLSearchParams(window.location.search).get("archetype");
+    var selected = archetypeBySlug.get(selectedSlug) || null;
+
+    chapterEl.appendChild(pageHeader(
+      "Playtest sheet · digital",
+      "Cartographer character sheet",
+      "Build a cartographer step by step, or edit the full sheet directly. Everything stays in this browser until you export it as JSON."
+    ));
+
+    var media = figure("character-sheet.png", "book-figure--sheet");
+    var sheetMedia = make("details", "source-details sheet-media");
+    sheetMedia.appendChild(make("summary", "", "Printable sheet"));
+    if (media) sheetMedia.appendChild(media);
+    sheetMedia.appendChild(make("p", "", "A clean, printable cartographer sheet you can also export as JSON below."));
+
+    var status = make("p", "save-status play-toolbar__status");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.textContent = "No local save yet.";
+
+    var playToolbar = make("div", "play-toolbar");
+    var playToolbarTitle = make("div", "play-toolbar__title");
+    playToolbarTitle.appendChild(make("span", "play-toolbar__kicker", "Cartographer"));
+    var playName = make("strong", "play-toolbar__name", "Character sheet");
+    playToolbarTitle.appendChild(playName);
+    var toolbarActions = make("div", "play-toolbar__actions");
+    playToolbar.appendChild(playToolbarTitle);
+    playToolbar.appendChild(toolbarActions);
+    playToolbar.appendChild(status);
+
+    var form = make("form", "sheet-form play-sheet");
+    form.autocomplete = "off";
+
+    var archetypeSelect = make("select", "input");
+    archetypeSelect.name = "archetype";
+    var placeholderOption = make("option", "", "— choose an archetype —");
+    placeholderOption.value = "";
+    archetypeSelect.appendChild(placeholderOption);
+    archetypes.forEach(function (archetype) {
+      var option = make("option", "", displayTitle(archetype.name));
+      option.value = archetype.slug;
+      archetypeSelect.appendChild(option);
+    });
+    if (selected) archetypeSelect.value = selected.slug;
+
+    function makeSelect(name, groupId, placeholderText) {
+      var select = make("select", "input");
+      select.name = name;
+      var first = make("option", "", placeholderText);
+      first.value = "";
+      select.appendChild(first);
+      var group = (BOOK.groups || []).find(function (candidate) {
+        return candidate.id === groupId;
+      });
+      (group ? group.chapters : []).forEach(function (chapterId) {
+        var chapter = chapterById.get(chapterId);
+        if (!chapter) return;
+        var option = make("option", "", displayTitle(chapter.title));
+        option.value = displayTitle(chapter.title);
+        select.appendChild(option);
+      });
+      return select;
+    }
+
+    var originSelect = makeSelect("origin", "origins", "— choose an origin —");
+    var mutationSelect = makeSelect("mutation", "mutations-and-more", "— choose a mutation —");
+
+    var reasonOptions = RULES ? RULES.reasons : REASON_OPTIONS.map(function (reason) {
+      return {
+        id: reason.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        name: reason.name,
+        attribute: reason.attr,
+        attributeLabel: reason.attrName
+      };
+    });
+    var reasonSelect = make("select", "input");
+    reasonSelect.name = "reason";
+    var reasonPlaceholder = make("option", "", "— choose a reason —");
+    reasonPlaceholder.value = "";
+    reasonSelect.appendChild(reasonPlaceholder);
+    reasonOptions.forEach(function (reason) {
+      var option = make("option", "", reason.name + " (+1 " + reason.attribute + ")");
+      option.value = reason.name;
+      reasonSelect.appendChild(option);
+    });
+
+    var identitySection = sheetSection(form, "Cartographer", [
+      sheetField("Cartographer name", sheetInput("name", "text", "Who is left?")),
+      sheetField("Mutation", mutationSelect),
+      sheetField("Archetype", archetypeSelect),
+      sheetField("Origin", originSelect),
+      sheetField("Reason", reasonSelect)
+    ]);
+    identitySection.classList.add("play-identity");
+    var identityDisplays = [];
+    identitySection.querySelectorAll(".field").forEach(function (field) {
+      var input = field.querySelector(".input");
+      if (!input) return;
+      var display = make("span", "play-identity__value");
+      display.dataset.for = input.name;
+      field.appendChild(display);
+      identityDisplays.push({ input: input, display: display });
+    });
+    identitySection.appendChild(playToolbar);
+
+    var attributes = make("div", "sheet-grid sheet-grid--attributes");
+    var attributeButtons = [];
+    ["BOD", "AGL", "SOL", "WIT", "MEL", "BLS"].forEach(function (key) {
+      var input = sheetInput("attr" + key, "number", "0", "0");
+      input.min = "-5";
+      input.max = "10";
+      input.classList.add("play-attribute-input");
+      input.title = "Roll " + key + " pool";
+      var field = make("div", "field play-attribute-field");
+      var rollButton = make("button", "play-attribute-button");
+      rollButton.type = "button";
+      rollButton.appendChild(make("span", "play-attribute-button__label", key));
+      var value = make("strong", "play-attribute-button__value", "0");
+      rollButton.appendChild(value);
+      rollButton.setAttribute("aria-label", "Roll " + key + " pool");
+      rollButton.title = "Roll " + key + " pool";
+      rollButton.addEventListener("click", function () { rollAttribute(key); });
+      field.appendChild(rollButton);
+      field.appendChild(input);
+      attributes.appendChild(field);
+      attributeButtons.push({ key: key, button: rollButton, value: value, input: input });
+    });
+    var attributesSection = make("section", "sheet-section play-attributes");
+    attributesSection.appendChild(make("h2", "sheet-section__title", "Attributes"));
+    attributesSection.appendChild(attributes);
+    form.appendChild(attributesSection);
+
+    var conditionSection = make("section", "sheet-section play-condition");
+    conditionSection.appendChild(make("h2", "sheet-section__title", "Condition"));
+    var conditionGrid = make("div", "sheet-grid sheet-grid--condition");
+    var armorSelect = make("select", "input");
+    armorSelect.name = "armor";
+    [
+      ["0", "None"],
+      ["1", "Light"],
+      ["2", "Medium"],
+      ["3", "Natural (3)"],
+      ["4", "Heavy / powered"]
+    ].forEach(function (entry) {
+      var option = make("option", "", entry[1]);
+      option.value = entry[0];
+      armorSelect.appendChild(option);
+    });
+    var armorBonusInput = sheetInput("armorBonus", "hidden", "0", "0");
+    form.appendChild(armorBonusInput);
+    [
+      sheetField("Fatigue max", sheetInput("fatigueMax", "number", "8", "8")),
+      sheetField("Fatigue", sheetInput("fatigue", "number", "0", "0")),
+      sheetField("Defense", sheetInput("defense", "number", "0", "0")),
+      sheetField("Armor type", armorSelect),
+      sheetField("Stress", sheetInput("stress", "number", "0", "0")),
+      sheetField("Threshold", sheetInput("threshold", "number", "0", "0"))
+    ].forEach(function (field) { conditionGrid.appendChild(field); });
+    ["fatigue", "stress"].forEach(function (name) {
+      var input = form.elements[name];
+      if (!input) return;
+      input.classList.add("play-live-input");
+      input.parentNode.classList.add("play-live-field");
+    });
+    conditionSection.appendChild(conditionGrid);
+    form.appendChild(conditionSection);
+
+    var SKILL_NAMES = RULES ? RULES.nonCombatSkills.slice() : [
+      "Distracting", "Comprehension", "Spiritualism", "Lying", "Medical",
+      "Taming", "Parry", "Negotiating", "Chopping", "Stealth",
+      "Technology", "Threatening", "Thievery", "Wrestling", "Motivation"
+    ];
+    var COMBAT_SKILLS = RULES ? RULES.combatSkills : [
+      { name: "Melee (Small)", attribute: "MEL" },
+      { name: "Melee (Large)", attribute: "MEL" },
+      { name: "Guns (Small)", attribute: "BLS" },
+      { name: "Guns (Large)", attribute: "BLS" },
+      { name: "Archery", attribute: "BLS" }
+    ];
+    var skillState = {};
+    var combatTrainingInputs = [];
+    var skillsSection = make("section", "sheet-section play-skills");
+    skillsSection.appendChild(make("h2", "sheet-section__title", "Skills"));
+    skillsSection.appendChild(make("p", "sheet-note",
+      "Most skills can be raised to 2 ranks. Combat training avoids Difficulty with a weapon family."));
+    var skillList = make("div", "skill-list");
+    SKILL_NAMES.forEach(function (skill) {
+      skillState[skill] = 0;
+      var row = make("div", "skill-row");
+      row.dataset.skill = skill;
+      row.appendChild(make("span", "skill-row__name", skill));
+      var minus = make("button", "button button--tiny skill-step", "−");
+      minus.type = "button";
+      var rank = make("strong", "skill-rank", "0");
+      var plus = make("button", "button button--tiny skill-step", "+");
+      plus.type = "button";
+      minus.addEventListener("click", function () { changeSheetSkillRank(skill, skillState[skill] - 1); });
+      plus.addEventListener("click", function () { changeSheetSkillRank(skill, skillState[skill] + 1); });
+      row.appendChild(minus);
+      row.appendChild(rank);
+      row.appendChild(plus);
+      skillList.appendChild(row);
+    });
+    skillsSection.appendChild(skillList);
+
+    var combatTrainingList = make("div", "combat-training-list");
+    COMBAT_SKILLS.forEach(function (skill) {
+      var label = make("label", "combat-training");
+      var input = make("input");
+      input.type = "checkbox";
+      input.value = skill.name;
+      input.addEventListener("change", function () {
+        scheduleSave();
+        refreshStructuredAbilities();
+      });
+      label.appendChild(input);
+      label.appendChild(make("span", "", skill.name));
+      label.appendChild(make("span", "combat-training__attr", skill.attribute));
+      combatTrainingList.appendChild(label);
+      combatTrainingInputs.push(input);
+    });
+    skillsSection.appendChild(make("p", "sheet-note", "Combat training"));
+    skillsSection.appendChild(combatTrainingList);
+
+    var miscRoll = make("div", "play-misc-roll");
+    var miscRollLabel = make("span", "play-misc-roll__label", "Misc roll");
+    var miscDiceCount = sheetInput("", "number", "1", "1");
+    miscDiceCount.className = "input play-misc-count";
+    miscDiceCount.min = "1";
+    miscDiceCount.max = "20";
+    miscDiceCount.step = "1";
+    miscDiceCount.setAttribute("aria-label", "Number of miscellaneous dice");
+    var miscDiceSides = sheetInput("", "number", "6", "6");
+    miscDiceSides.className = "input play-misc-type";
+    miscDiceSides.min = "2";
+    miscDiceSides.max = "1000";
+    miscDiceSides.step = "1";
+    miscDiceSides.setAttribute("aria-label", "Sides on the miscellaneous die");
+    var miscRollButton = make("button", "button button--tiny", "Roll");
+    miscRollButton.type = "button";
+    var miscRollResult = make("span", "play-misc-result", "—");
+    miscRollResult.setAttribute("aria-live", "polite");
+    miscRollResult.title = "Roll a miscellaneous pool of dice.";
+    miscRollButton.addEventListener("click", function () {
+      var count = Math.max(1, Math.min(20, Math.floor(Number(miscDiceCount.value) || 1)));
+      var sides = Math.max(2, Math.min(1000, Math.floor(Number(miscDiceSides.value) || 6)));
+      miscDiceCount.value = String(count);
+      miscDiceSides.value = String(sides);
+      var rolls = [];
+      var total = 0;
+      for (var i = 0; i < count; i += 1) {
+        var value = 1 + Math.floor(Math.random() * sides);
+        rolls.push(value);
+        total += value;
+      }
+      miscRollResult.textContent = count + "d" + sides + " → " +
+        rolls.join(" + ") + " = " + total;
+      miscRollResult.title = miscRollResult.textContent;
+    });
+    miscRoll.appendChild(miscRollLabel);
+    miscRoll.appendChild(miscDiceCount);
+    miscRoll.appendChild(make("span", "play-misc-d", "d"));
+    miscRoll.appendChild(miscDiceSides);
+    miscRoll.appendChild(miscRollButton);
+    miscRoll.appendChild(miscRollResult);
+    form.appendChild(skillsSection);
+
+    var legacyAbilitiesSection = sheetSection(form, "Abilities", [
+      sheetField("Active abilities", sheetTextarea("activeAbilities", 8,
+        "Active abilities, limits, and downtime uses")),
+      sheetField("Passive abilities", sheetTextarea("passiveAbilities", 8,
+        "Passive abilities and reminders"))
+    ]);
+    legacyAbilitiesSection.classList.add("play-reference__section");
+
+    var abilityRosterState = { ids: [], skillAbilities: {}, abilityChoices: {} };
+    var abilityUses = {};
+    var actionState = { major: 0, minor: 0 };
+    var abilityRosterSection = make("section", "sheet-section ability-roster-section play-abilities");
+    var abilityHead = make("div", "play-abilities__head");
+    abilityHead.appendChild(make("h2", "sheet-section__title", "Abilities"));
+    var abilityResetBar = make("div", "play-ability-resets");
+    var restResetButton = make("button", "button button--tiny button--ghost", "Rest");
+    restResetButton.type = "button";
+    restResetButton.title = "Reset abilities that recover on a Rest.";
+    var dayResetButton = make("button", "button button--tiny button--ghost", "New day");
+    dayResetButton.type = "button";
+    dayResetButton.title = "Reset daily and downtime abilities.";
+    abilityResetBar.appendChild(restResetButton);
+    abilityResetBar.appendChild(dayResetButton);
+    abilityHead.appendChild(abilityResetBar);
+    abilityRosterSection.appendChild(abilityHead);
+    var abilityRosterEl = make("div", "ability-roster");
+    abilityRosterSection.appendChild(abilityRosterEl);
+    form.appendChild(abilityRosterSection);
+
+    var weaponsSection = make("section", "sheet-section play-weapons");
+    weaponsSection.appendChild(make("h2", "sheet-section__title", "Weapons"));
+    var weaponBody = make("div", "play-weapon-list");
+    weaponsSection.appendChild(weaponBody);
+
+    var weaponControls = make("div", "sheet-weapon-controls");
+    var catalog = weaponCatalog();
+    var catalogSelect = make("select", "input");
+    catalog.forEach(function (weapon, index) {
+      var option = make("option", "", weapon.category + " · " + weapon.name + " · " + weapon.damage);
+      option.value = String(index);
+      catalogSelect.appendChild(option);
+    });
+    var addWeaponButton = make("button", "button", "Add weapon from rules");
+    addWeaponButton.type = "button";
+    weaponControls.appendChild(catalogSelect);
+    weaponControls.appendChild(addWeaponButton);
+    weaponControls.appendChild(el("a", "button button--ghost", "Weapon rules",
+      chapterHref("weapons")));
+    var addWeaponDetails = make("details", "play-add");
+    addWeaponDetails.appendChild(make("summary", "", "Add weapon"));
+    addWeaponDetails.appendChild(weaponControls);
+    weaponsSection.appendChild(addWeaponDetails);
+    form.appendChild(weaponsSection);
+
+    var legacyGearSection = sheetSection(form, "Inventory notes", [
+      sheetField("Rations", sheetTextarea("rations", 2, "Food, water, and consumption")),
+      sheetField("Inventory", sheetTextarea("inventory", 4, "Medicines, batteries, tools, loot")),
+      sheetField("Junk", sheetTextarea("junk", 2, "Scrap and trade goods"))
+    ]);
+    legacyGearSection.classList.add("play-reference__section");
+
+    var inventoryItems = [];
+    var mags = {};
+    var gearSection = make("section", "sheet-section play-gear");
+    var gearHead = make("div", "play-gear__head");
+    gearHead.appendChild(make("h2", "sheet-section__title", "Inventory"));
+    var inventoryMeter = make("span", "play-inventory-meter");
+    gearHead.appendChild(inventoryMeter);
+    gearSection.appendChild(gearHead);
+    var inventorySlots = make("div", "play-slot-grid");
+    gearSection.appendChild(inventorySlots);
+
+    var inventoryManage = make("details", "play-inventory-manage");
+    inventoryManage.appendChild(make("summary", "", "Manage inventory"));
+    gearSection.appendChild(inventoryManage);
+    var bagBonusInput = sheetInput("bagBonus", "number", "0", "0");
+    bagBonusInput.min = "0";
+    bagBonusInput.max = "5";
+    bagBonusInput.className = "input play-bag-bonus";
+    bagBonusInput.title = "Extra slots from a larger backpack or Technology upgrade.";
+    bagBonusInput.setAttribute("aria-label", "Extra inventory slots from backpack upgrades");
+    var bagBonusRow = make("div", "play-bag-row");
+    bagBonusRow.appendChild(make("span", "play-bag-label", "Bag +"));
+    bagBonusRow.appendChild(bagBonusInput);
+    inventoryManage.appendChild(bagBonusRow);
+    var inventoryList = make("div", "play-inventory-list");
+    inventoryManage.appendChild(inventoryList);
+    var addInventoryButton = make("button", "button button--tiny button--ghost", "Add item");
+    addInventoryButton.type = "button";
+    inventoryManage.appendChild(addInventoryButton);
+    var magsHead = make("div", "play-mags__head");
+    magsHead.appendChild(make("span", "play-mags__title", "Mags"));
+    var magTypeSelect = make("select", "input play-mag-type");
+    ["Pistol", "Buck", "Rifle", "Flare", "Archery", "Rare", "Misc", "Relevant"].forEach(function (type) {
+      var option = make("option", "", type);
+      option.value = type;
+      magTypeSelect.appendChild(option);
+    });
+    var addMagButton = make("button", "button button--tiny button--ghost", "Add mag");
+    addMagButton.type = "button";
+    magsHead.appendChild(magTypeSelect);
+    magsHead.appendChild(addMagButton);
+    inventoryManage.appendChild(magsHead);
+    var magsList = make("div", "play-mags-list");
+    inventoryManage.appendChild(magsList);
+    gearSection.classList.add("play-gear", "play-gear--structured");
+
+    var traitsSection = sheetSection(form, "Traits", [
+      sheetField("Traits", sheetTextarea("traits", 5, "Traits from origin, mutation, or Renown"))
+    ]);
+    traitsSection.classList.add("play-reference__section");
+
+    var notesSection = make("section", "sheet-section play-notes");
+    notesSection.appendChild(make("h2", "sheet-section__title", "Notes"));
+    notesSection.appendChild(sheetTextarea("notes", 5, "Debts, wounds, promises"));
+    form.appendChild(notesSection);
+
+    var undoButton = make("button", "button button--tiny button--ghost", "Undo");
+    undoButton.type = "button";
+    undoButton.disabled = true;
+    undoButton.title = "Undo the last sheet change (Ctrl/Cmd+Z)";
+    var redoButton = make("button", "button button--tiny button--ghost", "Redo");
+    redoButton.type = "button";
+    redoButton.disabled = true;
+    redoButton.title = "Redo the last undone change (Ctrl/Cmd+Shift+Z)";
+    var newCharacterButton = make("button", "button button--tiny button--ghost", "New");
+    newCharacterButton.type = "button";
+    var editButton = make("button", "button button--tiny button--ghost", "Edit");
+    editButton.type = "button";
+    editButton.title = "Unlock identity and automatic choices for correction.";
+    editButton.setAttribute("aria-pressed", "false");
+    var saveButton = make("button", "button button--tiny", "Save");
+    saveButton.type = "button";
+    var exportButton = make("button", "button button--tiny button--ghost", "Export");
+    exportButton.type = "button";
+    var importLabel = make("label", "button button--tiny button--ghost", "Import");
+    var importInput = sheetInput("import", "file");
+    importInput.accept = "application/json,.json";
+    importInput.hidden = true;
+    importLabel.appendChild(importInput);
+    var printButton = make("button", "button button--tiny button--ghost", "Print");
+    printButton.type = "button";
+    printButton.setAttribute("data-print", "");
+    var clearButton = make("button", "button button--tiny button--danger", "Clear");
+    clearButton.type = "button";
+    [undoButton, redoButton, newCharacterButton, editButton, saveButton, exportButton,
+      importLabel, printButton, clearButton]
+      .forEach(function (button) {
+        toolbarActions.appendChild(button);
+      });
+
+    var statsWrap = make("section", "play-stats");
+    var statsHead = make("div", "play-stats__head");
+    statsHead.appendChild(make("h2", "sheet-section__title", "Attributes & condition"));
+    var statsMeta = make("div", "play-stats__meta");
+    var renownField = make("span", "play-renown");
+    renownField.appendChild(make("span", "play-renown__label", "Renown"));
+    var renownMinus = make("button", "button button--tiny skill-step", "−");
+    renownMinus.type = "button";
+    renownMinus.setAttribute("aria-label", "Spend one Renown");
+    var renownInput = sheetInput("renown", "number", "0", "0");
+    renownInput.className = "input play-renown__input";
+    renownInput.min = "0";
+    renownInput.step = "1";
+    renownInput.title = "Renown is earned from sessions, objectives, and enemies. " +
+      "Spend it on Traits in a Safe Zone during Downtime; one Trait per Downtime.";
+    renownInput.setAttribute("aria-label", "Renown available");
+    var renownPlus = make("button", "button button--tiny skill-step", "+");
+    renownPlus.type = "button";
+    renownPlus.setAttribute("aria-label", "Gain one Renown");
+    renownMinus.addEventListener("click", function () {
+      renownInput.value = String(Math.max(0, (Number(renownInput.value) || 0) - 1));
+      scheduleSave();
+      recordHistory();
+    });
+    renownPlus.addEventListener("click", function () {
+      renownInput.value = String(Math.max(0, (Number(renownInput.value) || 0) + 1));
+      scheduleSave();
+      recordHistory();
+    });
+    renownField.appendChild(renownMinus);
+    renownField.appendChild(renownInput);
+    renownField.appendChild(renownPlus);
+    statsMeta.appendChild(renownField);
+    var armorReadout = make("span", "play-armor-readout");
+    statsMeta.appendChild(armorReadout);
+    var attributeRollResult = make("span", "play-attribute-result", "Roll a stat");
+    attributeRollResult.setAttribute("aria-live", "polite");
+    attributeRollResult.title = "Click a BOD, AGL, SOL, WIT, MEL, or BLS button to roll.";
+    statsMeta.appendChild(attributeRollResult);
+    statsHead.appendChild(statsMeta);
+    statsWrap.appendChild(statsHead);
+    var statsGrid = make("div", "play-stats__grid");
+    statsGrid.appendChild(attributesSection);
+    statsGrid.appendChild(conditionSection);
+    statsWrap.appendChild(statsGrid);
+
+    var actionBar = make("div", "play-turn");
+    actionBar.title = "A character can take one Major Action or two Minor Actions per turn.";
+    actionBar.appendChild(make("span", "play-turn__label", "Turn"));
+    var actionTrackers = {};
+    [
+      ["major", "Major", 1],
+      ["minor", "Minor", 2]
+    ].forEach(function (entry) {
+      var group = make("span", "play-turn__group");
+      group.appendChild(make("span", "play-turn__name", entry[1]));
+      var pips = make("span", "play-turn__pips");
+      pips.dataset.kind = entry[0];
+      var count = make("span", "play-turn__count");
+      group.appendChild(pips);
+      group.appendChild(count);
+      actionBar.appendChild(group);
+      actionTrackers[entry[0]] = { pips: pips, count: count, max: entry[2] };
+    });
+    var resetTurnButton = make("button", "button button--tiny button--ghost", "Reset turn");
+    resetTurnButton.type = "button";
+    resetTurnButton.title = "Clear used Major and Minor Actions.";
+    resetTurnButton.addEventListener("click", function () {
+      actionState = { major: 0, minor: 0 };
+      renderActionTrackers();
+      scheduleSave();
+      recordHistory();
+      setStatus("Turn actions reset.", "ok");
+    });
+    actionBar.appendChild(resetTurnButton);
+    statsWrap.appendChild(actionBar);
+
+    var playTools = make("div", "play-table-tools");
+    var exhaustionGroup = make("span", "play-exhaustion");
+    var exhaustionLabel = make("label", "play-exhaustion__label", "Exhaustion");
+    var exhaustionSelect = make("select", "input play-exhaustion__select");
+    exhaustionSelect.name = "exhaustion";
+    exhaustionSelect.setAttribute("aria-label", "Exhaustion stage");
+    for (var stageIndex = 0; stageIndex <= 6; stageIndex += 1) {
+      var stageOption = make("option", "", String(stageIndex));
+      stageOption.value = String(stageIndex);
+      exhaustionSelect.appendChild(stageOption);
+    }
+    exhaustionSelect.value = "0";
+    var exhaustionInfo = make("span", "play-exhaustion__info", "?");
+    exhaustionInfo.tabIndex = 0;
+    exhaustionInfo.setAttribute("role", "note");
+    exhaustionInfo.setAttribute("aria-describedby", "term-tooltip");
+    exhaustionLabel.appendChild(exhaustionSelect);
+    exhaustionLabel.appendChild(exhaustionInfo);
+    exhaustionGroup.appendChild(exhaustionLabel);
+    playTools.appendChild(exhaustionGroup);
+    playTools.appendChild(miscRoll);
+    statsWrap.appendChild(playTools);
+
+    exhaustionSelect.addEventListener("change", function () {
+      syncExhaustion();
+      scheduleSave();
+    });
+    ["mouseenter", "focus"].forEach(function (eventName) {
+      exhaustionInfo.addEventListener(eventName, function () {
+        showTermTooltip(exhaustionInfo);
+      });
+    });
+    ["mouseleave", "blur"].forEach(function (eventName) {
+      exhaustionInfo.addEventListener(eventName, hideTermTooltip);
+    });
+
+    form.appendChild(statsWrap);
+
+    var sideColumn = make("div", "play-side");
+    sideColumn.appendChild(weaponsSection);
+
+    var reference = make("aside", "sheet-reference play-reference__archetype");
+
+    var derivedPanel = make("section", "sheet-utils sheet-derived");
+    derivedPanel.appendChild(make("h2", "sheet-section__title", "Derived"));
+    var derivedGrid = make("div", "derived-grid");
+    var derivedFatigue = make("div", "derived-item");
+    var derivedDefense = make("div", "derived-item");
+    var derivedArmor = make("div", "derived-item");
+    var derivedStress = make("div", "derived-item");
+    derivedGrid.appendChild(derivedFatigue);
+    derivedGrid.appendChild(derivedDefense);
+    derivedGrid.appendChild(derivedArmor);
+    derivedGrid.appendChild(derivedStress);
+    derivedPanel.appendChild(derivedGrid);
+
+    var referenceDetails = make("details", "play-reference");
+    referenceDetails.appendChild(make("summary", "play-reference__summary",
+      "Reference, notes & full text"));
+    var referenceBody = make("div", "play-reference__body");
+    [legacyAbilitiesSection, legacyGearSection, traitsSection, reference, derivedPanel, sheetMedia]
+      .forEach(function (section) {
+        referenceBody.appendChild(section);
+      });
+    referenceDetails.appendChild(referenceBody);
+    form.appendChild(referenceDetails);
+    form.appendChild(sideColumn);
+
+
+    function attrValue(key) {
+      var input = form.elements["attr" + key];
+      var value = input ? Number(input.value) : 0;
+      return isFinite(value) ? value : 0;
+    }
+
+    function rollPool(count) {
+      var total = Math.max(0, Math.min(20, Math.floor(Number(count) || 0)));
+      var rolls = [];
+      var successes = 0;
+      var crits = 0;
+      for (var i = 0; i < total; i += 1) {
+        var value = dice(1, 6);
+        rolls.push(value);
+        if (value >= 4) successes += 1;
+        if (value === 6) crits += 1;
+      }
+      return { dice: rolls, successes: successes, crits: crits };
+    }
+
+    function rollAttribute(key) {
+      var pool = attrValue(key);
+      var rolled = rollPool(pool);
+      if (!attributeRollResult) return;
+      attributeRollResult.textContent = "Result: " + key + " " + pool + "d6 → " +
+        rolled.dice.join(" ") + " · " + rolled.successes + " success, " +
+        rolled.crits + " crit.";
+      attributeRollResult.title = attributeRollResult.textContent;
+    }
+
+    function identityDisplayValue(input) {
+      var value = String(input.value || "").trim();
+      if (!value) return "—";
+      if (input.tagName === "SELECT" && input.name !== "reason") {
+        return input.options[input.selectedIndex]
+          ? input.options[input.selectedIndex].textContent.trim()
+          : value;
+      }
+      return value;
+    }
+
+    function syncIdentityDisplay() {
+      identityDisplays.forEach(function (entry) {
+        var value = identityDisplayValue(entry.input);
+        entry.display.textContent = value;
+        entry.display.title = value === "—" ? "" : value;
+      });
+    }
+
+    function syncAttributeButtons() {
+      attributeButtons.forEach(function (entry) {
+        var value = attrValue(entry.key);
+        entry.value.textContent = String(value);
+        entry.button.setAttribute("aria-label",
+          "Roll " + entry.key + " pool: " + value + "d6");
+      });
+    }
+
+    function exhaustionEffectText(stage) {
+      if (!stage) return "No exhaustion.";
+      var entry = ((BOOK.dm && BOOK.dm.exhaustion) || []).find(function (candidate) {
+        return Number(candidate.stage) === Number(stage);
+      });
+      return entry
+        ? "Stage " + stage + ": " + entry.text
+        : "Stage " + stage + " exhaustion.";
+    }
+
+    function syncExhaustion() {
+      if (!exhaustionSelect || !exhaustionInfo) return;
+      var text = exhaustionEffectText(Number(exhaustionSelect.value) || 0);
+      exhaustionInfo.setAttribute("data-tip", text);
+      exhaustionInfo.setAttribute("aria-label", text);
+      exhaustionInfo.title = text;
+      exhaustionSelect.title = text;
+    }
+
+    function renderActionTrackers() {
+      ["major", "minor"].forEach(function (kind) {
+        var tracker = actionTrackers[kind];
+        if (!tracker) return;
+        var used = Math.max(0, Math.min(tracker.max, Number(actionState[kind]) || 0));
+        actionState[kind] = used;
+        var otherUsed = Number(actionState[kind === "major" ? "minor" : "major"]) || 0;
+        tracker.pips.replaceChildren();
+        for (var i = 0; i < tracker.max; i += 1) {
+          (function (index) {
+            var isUsed = index < used;
+            var pip = make("button", "play-action-pip" + (isUsed ? " is-used" : ""),
+              isUsed ? "●" : "○");
+            pip.type = "button";
+            pip.setAttribute("aria-label",
+              (isUsed ? "Clear used " : "Use ") + (kind === "major" ? "Major" : "Minor") +
+              " action" + (tracker.max > 1 ? " " + (index + 1) : ""));
+            pip.setAttribute("aria-pressed", isUsed ? "true" : "false");
+            pip.disabled = otherUsed > 0;
+            pip.title = otherUsed > 0
+              ? "Reset turn before taking a " + (kind === "major" ? "Major" : "Minor") + " action."
+              : (isUsed ? "Clear this used action" : "Mark this action used");
+            pip.addEventListener("click", function () {
+              var current = Number(actionState[kind]) || 0;
+              var next = current > index ? index : index + 1;
+              if (next > current) {
+                var otherKind = kind === "major" ? "minor" : "major";
+                if ((Number(actionState[otherKind]) || 0) > 0) {
+                  setStatus("Reset turn before taking a " +
+                    (kind === "major" ? "Major" : "Minor") + " action.", "error");
+                  return;
+                }
+              }
+              actionState[kind] = next;
+              renderActionTrackers();
+              scheduleSave();
+              recordHistory();
+            });
+            tracker.pips.appendChild(pip);
+          })(i);
+        }
+        tracker.count.textContent = used + "/" + tracker.max;
+      });
+    }
+
+    function renderDerived() {
+      syncIdentityDisplay();
+      syncAttributeButtons();
+      syncExhaustion();
+      renderActionTrackers();
+      var archetype = archetypeBySlug.get(archetypeSelect.value);
+      var fatigue = archetypeFatigue(archetype, attrValue("BOD"));
+      derivedFatigue.replaceChildren(
+        make("span", "derived-item__label", "Fatigue max"),
+        make("strong", "derived-item__value", fatigue === null ? "—" : String(fatigue))
+      );
+      var armorValue = Number(form.elements.armor.value) || 0;
+      var armorBonus = form.elements.armorBonus
+        ? Number(form.elements.armorBonus.value) || 0
+        : 0;
+      var totalArmor = armorValue + armorBonus;
+      if (form.elements.armor) {
+        form.elements.armor.title = "Armor adds to Defense. Medium requires BOD 1; " +
+          "Heavy requires BOD 2 and always grants Difficulty on AGL rolls.";
+      }
+      if (armorReadout) {
+        armorReadout.textContent = "Armor " + totalArmor;
+        armorReadout.title = armorBonus
+          ? "Total Armor " + totalArmor + " (includes +" + armorBonus + " from mutation)."
+          : "Total Armor " + totalArmor + ".";
+      }
+      var mutation = RULES ? RULES.getMutation(mutationSelect.value) : null;
+      var poweredArmor = mutation && mutation.rules.builtInPoweredArmor;
+      var heavyWithoutAgility = armorValue === 4 && !poweredArmor;
+      var defense = (heavyWithoutAgility ? 0 : attrValue("AGL")) + armorValue + armorBonus;
+      if (form.elements.defense) form.elements.defense.value = String(defense);
+      derivedDefense.replaceChildren(
+        make("span", "derived-item__label", "Defense"),
+        make("strong", "derived-item__value", String(defense))
+      );
+      derivedArmor.replaceChildren(
+        make("span", "derived-item__label", "Armor"),
+        make("strong", "derived-item__value", String(armorValue + armorBonus))
+      );
+      var originEntry = RULES ? RULES.getOrigin(originSelect.value) : null;
+      var stressBonus = originEntry && originEntry.rules.stressThresholdBonus
+        ? originEntry.rules.stressThresholdBonus
+        : 0;
+      var stress = attrValue("WIT") + attrValue("SOL") + stressBonus;
+      if (form.elements.threshold) form.elements.threshold.value = String(stress);
+      derivedStress.replaceChildren(
+        make("span", "derived-item__label", "Stress threshold"),
+        make("strong", "derived-item__value", String(stress))
+      );
+      renderWeaponCalcs();
+      renderWeaponAmmo();
+      updateInventoryMeter();
+      clampFatigue();
+    }
+
+    function clampFatigue() {
+      var input = form.elements.fatigue;
+      var maxInput = form.elements.fatigueMax;
+      if (!input) return;
+      var max = Number(maxInput && maxInput.value);
+      if (!isFinite(max) || max < 0) max = 0;
+      input.min = "0";
+      input.max = String(max);
+      var value = Number(input.value);
+      if (!isFinite(value)) value = 0;
+      var clamped = Math.max(0, Math.min(max, value));
+      if (String(clamped) !== input.value) input.value = String(clamped);
+    }
+
+    function currentAttributes() {
+      var attributes = {};
+      ATTR_KEYS.forEach(function (key) {
+        attributes[key] = attrValue(key);
+      });
+      return attributes;
+    }
+
+    function renderWeaponCalcs() {
+      if (!weaponBody || !RULES) return;
+      weaponBody.querySelectorAll(".weapon-row").forEach(function (row) {
+        var damage = row.querySelector('[data-field="damage"]');
+        var calc = row.querySelector(".weapon-calc");
+        if (!damage || !calc) return;
+        var result = RULES.evaluateWeaponDamage(damage.value, currentAttributes(), {
+          tags: row.dataset.tags || ""
+        });
+        calc.textContent = result.summary || "—";
+        calc.title = result.variable
+          ? "Variable Hits or damage; roll at the table."
+          : "Live damage from current attributes: " + result.summary + ".";
+      });
+    }
+
+    function openSheetModal(titleText, buildBody) {
+      var previous = document.activeElement;
+      var modal = make("div", "sheet-modal");
+      var panel = make("section", "sheet-modal__panel");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      panel.setAttribute("aria-labelledby", "sheet-modal-title");
+      var head = make("div", "sheet-modal__head");
+      var title = make("h2", "sheet-modal__title", titleText);
+      title.id = "sheet-modal-title";
+      var closeButton = make("button", "sheet-modal__close", "×");
+      closeButton.type = "button";
+      closeButton.setAttribute("aria-label", "Close dialog");
+      head.appendChild(title);
+      head.appendChild(closeButton);
+      panel.appendChild(head);
+      var body = make("div", "sheet-modal__body");
+      panel.appendChild(body);
+      modal.appendChild(panel);
+
+      function close() {
+        if (!modal.parentNode) return;
+        modal.parentNode.removeChild(modal);
+        document.removeEventListener("keydown", onKey);
+        if (previous && previous.focus) previous.focus();
+      }
+
+      function onKey(event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close();
+        }
+      }
+
+      closeButton.addEventListener("click", close);
+      modal.addEventListener("mousedown", function (event) {
+        if (event.target === modal) close();
+      });
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(modal);
+      buildBody(body, close);
+      var first = body.querySelector("button, input, select, textarea");
+      (first || closeButton).focus();
+      return { close: close, panel: panel };
+    }
+
+    function chooseSkillAbility(skill, onChoose) {
+      var entry = RULES ? RULES.getSkill(skill) : null;
+      var abilities = entry && entry.abilities ? entry.abilities.slice() : [];
+      if (!abilities.length) {
+        onChoose("");
+        return;
+      }
+      if (abilities.length === 1) {
+        onChoose(abilities[0].id);
+        return;
+      }
+      openSheetModal("Choose a " + skill + " ability", function (body, close) {
+        body.appendChild(make("p", "sheet-modal__lead",
+          "Rank 1 of " + skill + " grants one of its two abilities. " +
+          "Rank 2 will add the other automatically."));
+        var list = make("div", "sheet-modal__choices");
+        abilities.forEach(function (ability) {
+          var button = make("button", "sheet-modal__ability");
+          button.type = "button";
+          var top = make("span", "sheet-modal__ability-top");
+          top.appendChild(make("strong", "", ability.displayName || ability.name));
+          top.appendChild(make("span", "chip chip--type", ability.type || "Ability"));
+          button.appendChild(top);
+          button.appendChild(make("span", "sheet-modal__ability-text",
+            ability.description || ability.summary || ""));
+          button.addEventListener("click", function () {
+            close();
+            onChoose(ability.id);
+          });
+          list.appendChild(button);
+        });
+        body.appendChild(list);
+        var footer = make("div", "sheet-modal__actions");
+        var cancel = make("button", "button button--tiny button--ghost", "Cancel");
+        cancel.type = "button";
+        cancel.addEventListener("click", close);
+        footer.appendChild(cancel);
+        body.appendChild(footer);
+      });
+    }
+
+    function otherSkillAbilityId(skill, chosen) {
+      var entry = RULES ? RULES.getSkill(skill) : null;
+      if (!entry || !entry.abilities) return "";
+      var used = chosen || [];
+      var other = entry.abilities.find(function (ability) {
+        return used.indexOf(ability.id) === -1;
+      });
+      return other ? other.id : "";
+    }
+
+    function changeSheetSkillRank(skill, next) {
+      var current = skillState[skill] || 0;
+      var target = Math.max(autoSkillMinimum(skill), Math.min(2, Number(next) || 0));
+      if (target === current) return;
+      if (target > current && current === 0) {
+        chooseSkillAbility(skill, function (abilityId) {
+          if (!abilityId) return;
+          abilityRosterState.skillAbilities[skill] = [abilityId];
+          setSkillRank(skill, 1);
+          recordHistory();
+        });
+        return;
+      }
+      if (target > current && current === 1) {
+        var chosen = (abilityRosterState.skillAbilities[skill] || []).slice();
+        if (!chosen.length) {
+          chooseSkillAbility(skill, function (abilityId) {
+            if (!abilityId) return;
+            var other = otherSkillAbilityId(skill, [abilityId]);
+            abilityRosterState.skillAbilities[skill] = [abilityId];
+            if (other) abilityRosterState.skillAbilities[skill].push(other);
+            setSkillRank(skill, 2);
+            recordHistory();
+          });
+          return;
+        }
+        var other = otherSkillAbilityId(skill, chosen);
+        if (other) chosen.push(other);
+        abilityRosterState.skillAbilities[skill] = chosen.slice(0, 2);
+        setSkillRank(skill, 2);
+        recordHistory();
+        return;
+      }
+      setSkillRank(skill, target);
+      recordHistory();
+    }
+
+    function renderWeaponAmmo() {
+      if (!weaponBody || !RULES) return;
+      weaponBody.querySelectorAll(".weapon-row").forEach(function (row) {
+        var host = row.querySelector(".weapon-row__ammo");
+        if (!host) return;
+        host.replaceChildren();
+        var limit = Number((row.querySelector('[data-field="limit"]') || {}).value);
+        var type = row.dataset.ammoType || "";
+        if (!type || !isFinite(limit) || limit <= 0) {
+          host.hidden = true;
+          return;
+        }
+        host.hidden = false;
+        var shots = Math.max(0, Number(row.dataset.shots) || 0);
+        var stock = Number(mags[type]) || 0;
+        if (!stock && type !== "Archery") stock = Number(mags.Relevant) || 0;
+        var line = make("div", "weapon-ammo-line");
+        line.appendChild(make("span", "play-ammo-status",
+          shots + "/" + limit + " · " + (type === "Archery" ? "Quiver" : type) +
+          " " + stock));
+        var fire = make("button", "button button--tiny", "Fire");
+        fire.type = "button";
+        fire.disabled = shots >= limit;
+        fire.title = "Mark one Attack Action. A weapon fires a number of shots equal to its Limit before reloading.";
+        fire.addEventListener("click", function () {
+          row.dataset.shots = String(Math.min(limit, shots + 1));
+          renderWeaponAmmo();
+          scheduleSave();
+          recordHistory();
+        });
+        var reload = make("button", "button button--tiny button--ghost", "Reload");
+        reload.type = "button";
+        reload.disabled = type !== "Archery" && !(Number(mags[type]) > 0) &&
+          !(Number(mags.Relevant) > 0);
+        reload.title = type === "Archery"
+          ? "Archery reloads immediately after attacking; reset the shot counter."
+          : "Consume one " + type + " Mag and reset the Limit.";
+        reload.addEventListener("click", function () {
+          if (type !== "Archery") {
+            if (Number(mags[type]) > 0) {
+              mags[type] -= 1;
+            } else if (Number(mags.Relevant) > 0) {
+              mags.Relevant -= 1;
+            } else {
+              setStatus("No " + type + " Mags left.", "error");
+              return;
+            }
+          }
+          row.dataset.shots = "0";
+          renderMags();
+          updateInventoryMeter();
+          renderWeaponAmmo();
+          scheduleSave();
+          recordHistory();
+        });
+        line.appendChild(fire);
+        line.appendChild(reload);
+        host.appendChild(line);
+      });
+    }
+
+    var autoText = {};
+    var autoSkillDeltas = {};
+
+    function autoBlock(title, lines) {
+      if (!lines || !lines.length) return "";
+      return title + "\n" + lines.map(function (line) { return "- " + line; }).join("\n");
+    }
+
+    function replaceAutoText(textarea, key, block) {
+      if (!textarea) return;
+      var previous = autoText[key];
+      if (previous && textarea.value.indexOf(previous) !== -1) {
+        textarea.value = textarea.value.replace(previous, "").replace(/\n{3,}/g, "\n\n").trim();
+      }
+      autoText[key] = block || "";
+      if (block && textarea.value.indexOf(block) === -1) {
+        textarea.value = textarea.value
+          ? textarea.value.replace(/\s+$/, "") + "\n\n" + block
+          : block;
+      }
+    }
+
+    function parseAbilityLine(text) {
+      var match = text.match(/^([A-Z][A-Z0-9 ’'&/()\-]{2,})\s*[-–]\s*([^:]{1,45}):\s*(.+)$/);
+      if (!match) return null;
+      return {
+        name: match[1].trim(),
+        type: match[2].trim(),
+        kind: /passive/i.test(match[2]) ? "passive" : "active",
+        text: match[3].trim()
+      };
+    }
+
+    function contributionFromChapter(chapter) {
+      var result = { active: [], passive: [], traits: [], inventory: [], skills: {} };
+      if (!chapter) return result;
+      chapter.blocks.forEach(function (block) {
+        if (block.type !== "li") return;
+        var text = (block.text || "").trim();
+        if (!text) return;
+        var ability = parseAbilityLine(text);
+        if (ability) {
+          (ability.kind === "passive" ? result.passive : result.active).push(
+            ability.name + " — " + ability.type + ": " + ability.text
+          );
+          return;
+        }
+        var training = text.match(/rank of Training in the (.+?) skill/i);
+        if (training) {
+          var skill = displayTitle(training[1]);
+          if (SKILL_NAMES.indexOf(skill) !== -1) {
+            result.skills[skill] = (result.skills[skill] || 0) + 1;
+          }
+        }
+        if (/start with|starting|loadout|headgear|firebomb|body armor|makeshift bow|quiver|inventory/i.test(text)) {
+          result.inventory.push(text);
+        } else {
+          result.traits.push(text);
+        }
+      });
+      return result;
+    }
+
+    function applySkillDeltas(key, deltas) {
+      var previous = autoSkillDeltas[key] || {};
+      Object.keys(previous).forEach(function (skill) {
+        setSkillRank(skill, Math.max(0, (skillState[skill] || 0) - previous[skill]), false);
+      });
+      autoSkillDeltas[key] = deltas || {};
+      Object.keys(autoSkillDeltas[key]).forEach(function (skill) {
+        setSkillRank(skill, Math.min(2, (skillState[skill] || 0) + autoSkillDeltas[key][skill]), false);
+      });
+    }
+
+    function applySourceContribution(key, label, chapter) {
+      var contribution = contributionFromChapter(chapter);
+      replaceAutoText(form.elements.activeAbilities, key + "Active",
+        autoBlock(label + " · Active", contribution.active));
+      replaceAutoText(form.elements.passiveAbilities, key + "Passive",
+        autoBlock(label + " · Passive", contribution.passive));
+      replaceAutoText(form.elements.traits, key + "Traits",
+        autoBlock(label, contribution.traits));
+      replaceAutoText(form.elements.inventory, key + "Inventory",
+        autoBlock(label + " · Starting gear", contribution.inventory));
+      applySkillDeltas(key, contribution.skills);
+    }
+
+    function findGroupChapter(groupId, label) {
+      var group = (BOOK.groups || []).find(function (candidate) { return candidate.id === groupId; });
+      var id = group && group.chapters.find(function (chapterId) {
+        var chapter = chapterById.get(chapterId);
+        return chapter && displayTitle(chapter.title) === label;
+      });
+      return id ? chapterById.get(id) : null;
+    }
+
+    function suggestedAttributeValues(archetype) {
+      if (RULES && archetype && archetype.slug) {
+        return RULES.suggestedAttributes(archetype.slug);
+      }
+      var values = { BOD: 0, AGL: 0, SOL: 0, WIT: 0, MEL: 0, BLS: 0 };
+      if (!archetype || !archetype.suggestedArray) return values;
+      var keyStat = archetype.keyStats && archetype.keyStats[0];
+      var nonKey = archetype.keyStats && archetype.keyStats[1];
+      archetype.suggestedArray.split(",").forEach(function (part) {
+        var match = part.trim().match(/^(\d+)\s+(.+)$/);
+        if (!match) return;
+        var amount = Number(match[1]);
+        var label = match[2].toUpperCase();
+        if (label.indexOf("NON-KEY") !== -1 && nonKey) values[nonKey] = amount;
+        else if (label.indexOf("KEY STAT") !== -1 && keyStat) values[keyStat] = amount;
+        else if (Object.prototype.hasOwnProperty.call(values, label)) values[label] = amount;
+      });
+      return values;
+    }
+
+    function applySuggestedArray(text, keyStats) {
+      if (!text) return;
+      var values = suggestedAttributeValues({ suggestedArray: text, keyStats: keyStats });
+      ATTR_KEYS.forEach(function (key) {
+        var input = form.elements["attr" + key];
+        if (input) input.value = String(values[key]);
+      });
+      updateFatigue();
+      renderDerived();
+    }
+
+    function ruleAbilityLine(ability, choiceMap) {
+      var text = ability.description || ability.summary || "";
+      if (ability.details && ability.details.length) {
+        text += " " + ability.details.map(function (detail) {
+          return detail.text;
+        }).join(" ");
+      }
+      var choice = choiceMap && choiceMap[ability.id];
+      if (choice && ability.options && ability.options.length) {
+        var chosen = ability.options.find(function (option) {
+          return option.id === choice ||
+            (option.name && option.name.toLowerCase() === String(choice).toLowerCase());
+        });
+        if (chosen) text = "Chosen " + chosen.displayName + ": " + chosen.text + " " + text;
+      } else if (ability.chooseAtCreation && ability.options && ability.options.length) {
+        text += " Choose one: " + ability.options.map(function (option) {
+          return option.displayName;
+        }).join(", ") + ".";
+      }
+      return (ability.displayName || ability.name) + " — " + ability.type + ": " + text;
+    }
+
+    function applyRulesContribution(key, label, entry) {
+      if (!entry) {
+        replaceAutoText(form.elements.activeAbilities, key + "Active", "");
+        replaceAutoText(form.elements.passiveAbilities, key + "Passive", "");
+        replaceAutoText(form.elements.traits, key + "Traits", "");
+        replaceAutoText(form.elements.inventory, key + "Inventory", "");
+        applySkillDeltas(key, {});
+        return;
+      }
+      var active = [], passive = [];
+      entry.abilities.forEach(function (ability) {
+        var line = ruleAbilityLine(ability, abilityRosterState.abilityChoices);
+        (ability.kind === "passive" ? passive : active).push(line);
+      });
+      replaceAutoText(form.elements.activeAbilities, key + "Active",
+        autoBlock(label + " · Active", active));
+      replaceAutoText(form.elements.passiveAbilities, key + "Passive",
+        autoBlock(label + " · Passive", passive));
+      replaceAutoText(form.elements.traits, key + "Traits",
+        autoBlock(label, entry.traits));
+      replaceAutoText(form.elements.inventory, key + "Inventory",
+        autoBlock(label + " · Starting gear", entry.gear));
+      var deltas = {};
+      if (entry.training.skill && SKILL_NAMES.indexOf(entry.training.skill) !== -1) {
+        deltas[entry.training.skill] = 1;
+      }
+      applySkillDeltas(key, deltas);
+    }
+
+    function applySkillAbilitiesToSheet() {
+      if (!RULES || !abilityRosterState.ids.length) {
+        replaceAutoText(form.elements.activeAbilities, "skillsActive", "");
+        replaceAutoText(form.elements.passiveAbilities, "skillsPassive", "");
+        return;
+      }
+      var active = [], passive = [];
+      abilityRosterState.ids.map(function (id) {
+        return RULES.getAbility(id);
+      }).filter(function (ability) {
+        return ability && ability.category === "skill";
+      }).forEach(function (ability) {
+        var line = ruleAbilityLine(ability, abilityRosterState.abilityChoices);
+        (ability.kind === "passive" ? passive : active).push(line);
+      });
+      replaceAutoText(form.elements.activeAbilities, "skillsActive",
+        autoBlock("Skill training · Active", active));
+      replaceAutoText(form.elements.passiveAbilities, "skillsPassive",
+        autoBlock("Skill training · Passive", passive));
+    }
+
+    function applyArchetype(choiceMap) {
+      var archetype = RULES
+        ? RULES.getArchetype(archetypeSelect.value)
+        : archetypeBySlug.get(archetypeSelect.value);
+      if (!archetype) {
+        replaceAutoText(form.elements.activeAbilities, "archetypeActive", "");
+        replaceAutoText(form.elements.passiveAbilities, "archetypePassive", "");
+        replaceAutoText(form.elements.traits, "archetypeTraits", "");
+        return;
+      }
+      applySuggestedArray(archetype.suggestedArray, archetype.keyStats);
+      var active = [], passive = [];
+      archetype.abilities.forEach(function (ability) {
+        var line = ruleAbilityLine(ability, choiceMap || abilityRosterState.abilityChoices);
+        (ability.kind === "passive" ? passive : active).push(line);
+      });
+      replaceAutoText(form.elements.activeAbilities, "archetypeActive",
+        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)) +
+          " · Active", active));
+      replaceAutoText(form.elements.passiveAbilities, "archetypePassive",
+        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)) +
+          " · Passive", passive));
+      var traits = [];
+      if (archetype.keyStats && archetype.keyStats.length) traits.push("Key Stat: " + archetype.keyStats.join(" / "));
+      if (archetype.suggestedArray) traits.push("Suggested Array: " + archetype.suggestedArray);
+      if (archetype.training) traits.push("Training: " + archetype.training);
+      replaceAutoText(form.elements.traits, "archetypeTraits",
+        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)), traits));
+      if (RULES) {
+        var combat = RULES.combatTrainingFor(currentSelection());
+        if (combat.mode === "fixed") {
+          setCombatTraining(unique((combat.skills || []).concat(combat.granted || [])));
+        } else {
+          setCombatTraining([]);
+        }
+      }
+      updateFatigue();
+      renderDerived();
+    }
+
+    function applyOrigin() {
+      if (RULES) {
+        applyRulesContribution("origin", "Origin · " + (originSelect.value || "None"),
+          RULES.getOrigin(originSelect.value));
+        return;
+      }
+      var chapter = findGroupChapter("origins", originSelect.value);
+      applySourceContribution("origin", "Origin · " + (originSelect.value || "None"), chapter);
+    }
+
+    function applyMutation() {
+      if (RULES) {
+        var entry = RULES.getMutation(mutationSelect.value);
+        applyRulesContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), entry);
+        if (entry && form.elements.armorBonus) {
+          var armorOption = RULES.normalizedArmor(currentSelection(), form.elements.armor.value);
+          if (armorOption) {
+            form.elements.armor.value = armorOption.value;
+            form.elements.armorBonus.value = String(armorOption.bonusArmor || 0);
+          }
+          renderDerived();
+        }
+        return;
+      }
+      var chapter = findGroupChapter("mutations-and-more", mutationSelect.value);
+      applySourceContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), chapter);
+    }
+
+    function autoSkillMinimum(skill) {
+      if (body.classList.contains("is-editing")) return 0;
+      var minimum = 0;
+      var origin = RULES ? RULES.getOrigin(originSelect.value) : null;
+      if (origin && origin.training && origin.training.skill === skill) minimum = 1;
+      var granted = 0;
+      Object.keys(autoSkillDeltas).forEach(function (key) {
+        granted += Number(autoSkillDeltas[key][skill]) || 0;
+      });
+      return Math.min(2, Math.max(minimum, granted));
+    }
+
+    function refreshSkillLocks() {
+      skillList.querySelectorAll(".skill-row").forEach(function (row) {
+        var skill = row.dataset.skill;
+        var minimum = autoSkillMinimum(skill);
+        var minus = row.querySelector(".skill-step");
+        var rank = skillState[skill] || 0;
+        if (minus) {
+          minus.disabled = rank <= minimum && !body.classList.contains("is-editing");
+          minus.title = minimum
+            ? "Granted automatically by origin or mutation; use Edit to override."
+            : "";
+        }
+        row.classList.toggle("is-granted", minimum > 0);
+      });
+    }
+
+    function setSkillRank(skill, value, save) {
+      var minimum = autoSkillMinimum(skill);
+      var rank = Math.max(minimum, Math.min(2, Number(value) || 0));
+      skillState[skill] = rank;
+      var row = skillList.querySelector('[data-skill="' + skill + '"]');
+      if (row) row.querySelector(".skill-rank").textContent = String(rank);
+      refreshSkillLocks();
+      if (save !== false) {
+        syncSkillAbilities();
+        refreshStructuredAbilities();
+        scheduleSave();
+      }
+    }
+
+    function collectCombatTraining() {
+      return combatTrainingInputs.filter(function (input) {
+        return input.checked;
+      }).map(function (input) {
+        return input.value;
+      });
+    }
+
+    function setCombatTraining(names) {
+      var selected = names || [];
+      combatTrainingInputs.forEach(function (input) {
+        input.checked = selected.indexOf(input.value) !== -1;
+      });
+    }
+
+    function syncSkillAbilities() {
+      Object.keys(abilityRosterState.skillAbilities).forEach(function (skill) {
+        var rank = skillState[skill] || 0;
+        var valid = (abilityRosterState.skillAbilities[skill] || []).filter(function (id) {
+          var ability = RULES && RULES.getAbility(id);
+          return ability && ability.skill === skill;
+        }).slice(0, rank);
+        if (valid.length) abilityRosterState.skillAbilities[skill] = valid;
+        else delete abilityRosterState.skillAbilities[skill];
+      });
+    }
+
+    function currentSelection() {
+      var attrs = {};
+      ATTR_KEYS.forEach(function (key) {
+        var input = form.elements["attr" + key];
+        attrs[key] = Number(input && input.value) || 0;
+      });
+      return {
+        mutation: mutationSelect.value,
+        origin: originSelect.value,
+        reason: reasonSelect.value,
+        archetype: archetypeSelect.value,
+        attributes: attrs,
+        skills: skillState,
+        skillAbilities: abilityRosterState.skillAbilities,
+        abilityChoices: abilityRosterState.abilityChoices,
+        combatTraining: collectCombatTraining()
+      };
+    }
+
+    function currentKeyStat() {
+      var archetype = RULES ? RULES.getArchetype(archetypeSelect.value) : null;
+      var key = archetype && archetype.keyStats && archetype.keyStats[0];
+      return key ? attrValue(key) : 1;
+    }
+
+    function renderPlayAbility(ability) {
+      var usage = RULES ? RULES.abilityUsage(ability, currentKeyStat()) : null;
+      var used = usage && usage.limited
+        ? Math.max(0, Math.min(usage.max, Number(abilityUses[ability.id]) || 0))
+        : 0;
+      var details = make("details", "play-ability");
+      details.dataset.abilityId = ability.id;
+      var summary = make("summary", "play-ability__summary");
+      var head = make("span", "play-ability__head");
+      head.appendChild(make("span", "play-ability__name",
+        ability.displayName || ability.name));
+      head.appendChild(make("span", "play-ability__type chip chip--type",
+        ability.type || "Ability"));
+      summary.appendChild(head);
+      summary.appendChild(make("span", "play-ability__summary-text",
+        ability.summary || ability.description || ""));
+      if (usage && usage.limited) {
+        var uses = make("span", "play-ability__uses");
+        uses.title = usage.label + " · resets on " +
+          (usage.reset === "rest" ? "Rest" : "a new day/downtime") + ".";
+        var minus = make("button", "button button--tiny skill-step", "−");
+        minus.type = "button";
+        minus.setAttribute("aria-label", "Restore one use of " + (ability.displayName || ability.name));
+        var count = make("strong", "play-ability__uses-count", used + "/" + usage.max);
+        var plus = make("button", "button button--tiny skill-step", "+");
+        plus.type = "button";
+        plus.setAttribute("aria-label", "Use " + (ability.displayName || ability.name));
+        minus.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          abilityUses[ability.id] = Math.max(0, used - 1);
+          scheduleSave();
+          recordHistory();
+          renderAbilityRoster();
+        });
+        plus.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          abilityUses[ability.id] = Math.min(usage.max, used + 1);
+          scheduleSave();
+          recordHistory();
+          renderAbilityRoster();
+        });
+        uses.appendChild(minus);
+        uses.appendChild(count);
+        uses.appendChild(plus);
+        summary.appendChild(uses);
+      }
+      details.appendChild(summary);
+      var body = make("div", "play-ability__body");
+      var source = abilitySourceLabel(ability);
+      if (source) body.appendChild(make("p", "play-ability__source", source));
+      if (ability.chosenOption) {
+        body.appendChild(make("p", "play-ability__chosen",
+          "Chosen: " + (ability.chosenOption.displayName || ability.chosenOption.name)));
+      }
+      body.appendChild(make("p", "play-ability__description",
+        ability.description || ability.summary || ""));
+      appendAbilityDetails(body, ability);
+      if (usage && usage.limited) {
+        body.appendChild(make("p", "play-ability__reset-note",
+          usage.label + " · resets on " +
+          (usage.reset === "rest" ? "Rest" : "a new day/downtime") + "."));
+      }
+      details.appendChild(body);
+      return details;
+    }
+
+    function currentInventorySelection() {
+      return {
+        attributes: { BOD: attrValue("BOD") },
+        origin: originSelect.value
+      };
+    }
+
+    function removeInventoryEntry(entry) {
+      var label = entry.name || "this item";
+      var prompt = entry.type === "mag"
+        ? "Remove one " + entry.magType + " Mag?"
+        : "Remove " + label + " from your inventory?";
+      if (!window.confirm(prompt)) return;
+      if (entry.type === "weapon" && entry.row) {
+        entry.row.remove();
+        renderWeaponCalcs();
+        renderWeaponAmmo();
+      } else if (entry.type === "mag") {
+        mags[entry.magType] = Math.max(0, (Number(mags[entry.magType]) || 0) - 1);
+        if (!mags[entry.magType]) delete mags[entry.magType];
+        renderMags();
+        renderWeaponAmmo();
+      } else if (entry.type === "item") {
+        if (inventoryItems[entry.itemIndex]) inventoryItems.splice(entry.itemIndex, 1);
+        renderInventoryList();
+      }
+      updateInventoryMeter();
+      scheduleSave();
+      recordHistory();
+      setStatus("Removed " + label + ".", "ok");
+    }
+
+    function renderInventorySlots() {
+      if (!inventorySlots || !RULES) return;
+      var summary = RULES.inventorySummary(currentInventorySelection(), {
+        weapons: collectWeapons(),
+        items: inventoryItems,
+        mags: mags,
+        bagBonus: Number(bagBonusInput.value) || 0
+      });
+      var entries = [];
+      Array.prototype.forEach.call(weaponBody.querySelectorAll(".weapon-row"), function (row) {
+        var weapon = weaponFromRow(row);
+        var size = RULES.weaponSize(weapon);
+        entries.push({
+          type: "weapon",
+          name: weapon.name || "Weapon",
+          slots: size === "small" ? 1 : 2,
+          meta: (size === "small" ? "Small" : "Large") +
+            " weapon · " + (size === "small" ? "1 slot" : "2 slots"),
+          row: row
+        });
+      });
+      Object.keys(mags).forEach(function (type) {
+        for (var i = 0; i < (Number(mags[type]) || 0); i += 1) {
+          entries.push({
+            type: "mag", name: type + " Mag", slots: 1, meta: "Mag", magType: type
+          });
+        }
+      });
+      inventoryItems.forEach(function (item, index) {
+        var slots = Number(item.slots) || 0;
+        if (slots > 0) {
+          entries.push({
+            type: "item",
+            name: item.name || "Item",
+            slots: slots,
+            meta: slots === 1 ? "1 slot" : slots + " slots",
+            itemIndex: index
+          });
+        }
+      });
+      inventorySlots.replaceChildren();
+      entries.forEach(function (entry) {
+        var card = make("div", "play-slot play-slot--" + entry.type);
+        card.style.gridColumn = "span " + Math.min(4, Math.max(1, entry.slots));
+        card.title = entry.name + (entry.meta ? " · " + entry.meta : "");
+        card.appendChild(make("span", "play-slot__kind", entry.type));
+        card.appendChild(make("strong", "play-slot__name", entry.name));
+        if (entry.meta) card.appendChild(make("span", "play-slot__meta", entry.meta));
+        var remove = make("button", "play-slot__remove", "×");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove " + entry.name);
+        remove.title = "Remove " + entry.name;
+        remove.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          removeInventoryEntry(entry);
+        });
+        card.appendChild(remove);
+        inventorySlots.appendChild(card);
+      });
+      var blanks = Math.max(0, summary.capacity.slots - summary.used);
+      for (var i = 0; i < blanks; i += 1) {
+        var empty = make("div", "play-slot play-slot--empty");
+        var add = make("button", "play-slot__add", "+");
+        add.type = "button";
+        add.setAttribute("aria-label", "Add an inventory item");
+        add.title = "Add an inventory item";
+        add.addEventListener("click", openInventoryItemDialog);
+        empty.appendChild(add);
+        inventorySlots.appendChild(empty);
+      }
+      inventorySlots.classList.toggle("is-over", summary.overSlots);
+      if (summary.overSlots) {
+        inventorySlots.appendChild(make("p", "play-empty play-slot-overflow",
+          "Over capacity by " + (summary.used - summary.capacity.slots) + " slot(s)."));
+      }
+    }
+
+    function updateInventoryMeter() {
+      if (!inventoryMeter || !RULES) return;
+      var summary = RULES.inventorySummary(currentInventorySelection(), {
+        weapons: collectWeapons(),
+        items: inventoryItems,
+        mags: mags,
+        bagBonus: Number(bagBonusInput.value) || 0
+      });
+      inventoryMeter.textContent = "Slots " + summary.used + "/" + summary.capacity.slots +
+        " · Items " + summary.itemCount + "/" + summary.capacity.maxItems;
+      inventoryMeter.dataset.kind = summary.overSlots || summary.overItems ? "error" : "";
+      inventoryMeter.title = "Weapons " + summary.weaponSlots + " · Mags " + summary.magSlots +
+        " · Items " + summary.itemSlots + " · Base " + summary.capacity.base +
+        " + BOD " + summary.capacity.body + " + Origin " + summary.capacity.origin +
+        " + Bag " + summary.capacity.bag + ".";
+      renderInventorySlots();
+    }
+
+    function renderInventoryList() {
+      inventoryList.replaceChildren();
+      if (!inventoryItems.length) {
+        inventoryList.appendChild(make("p", "play-empty",
+          "No loose items. Weapons and Mags count automatically."));
+        return;
+      }
+      inventoryItems.forEach(function (item, index) {
+        var row = make("div", "play-inventory-row");
+        var name = sheetInput("", "text", "", "");
+        name.className = "input play-inventory-name";
+        name.placeholder = "Item";
+        name.value = item.name || "";
+        name.setAttribute("aria-label", "Inventory item " + (index + 1));
+        name.addEventListener("input", function () {
+          item.name = name.value;
+          updateInventoryMeter();
+          scheduleSave();
+        });
+        var slots = sheetInput("", "number", "1", "1");
+        slots.className = "input play-inventory-slots";
+        slots.min = "0";
+        slots.max = "12";
+        slots.value = String(Number(item.slots) || 0);
+        slots.setAttribute("aria-label", "Inventory slots for item " + (index + 1));
+        slots.addEventListener("input", function () {
+          item.slots = Math.max(0, Number(slots.value) || 0);
+          updateInventoryMeter();
+          scheduleSave();
+        });
+        var remove = make("button", "button button--tiny button--danger", "×");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove inventory item");
+        remove.addEventListener("click", function () {
+          if (!window.confirm("Remove " + (item.name || "this item") + " from your inventory?")) return;
+          inventoryItems.splice(index, 1);
+          renderInventoryList();
+          updateInventoryMeter();
+          scheduleSave();
+          recordHistory();
+        });
+        row.appendChild(name);
+        row.appendChild(slots);
+        row.appendChild(remove);
+        inventoryList.appendChild(row);
+      });
+    }
+
+    function addInventoryItem(item) {
+      inventoryItems.push({
+        name: item && item.name ? item.name : "",
+        slots: item && item.slots !== undefined ? Number(item.slots) || 0 : 1
+      });
+      renderInventoryList();
+      updateInventoryMeter();
+    }
+
+    function addMags(type, count) {
+      if (!type) return 0;
+      var amount = Math.max(1, Math.min(12, Math.floor(Number(count) || 1)));
+      mags[type] = (Number(mags[type]) || 0) + amount;
+      renderMags();
+      updateInventoryMeter();
+      renderWeaponAmmo();
+      return amount;
+    }
+
+    function addRations(count) {
+      var amount = Math.max(1, Math.min(12, Math.floor(Number(count) || 1)));
+      for (var i = 0; i < amount; i += 1) {
+        inventoryItems.push({ name: "Ration", slots: 1 });
+      }
+      renderInventoryList();
+      updateInventoryMeter();
+      return amount;
+    }
+
+    function openInventoryItemDialog() {
+      openSheetModal("Add to inventory", function (body, close) {
+        var formEl = make("form", "sheet-modal__form");
+        var typeSelect = make("select", "input");
+        [["item", "Item"], ["mag", "Mag"], ["ration", "Ration"]].forEach(function (entry) {
+          var option = make("option", "", entry[1]);
+          option.value = entry[0];
+          typeSelect.appendChild(option);
+        });
+        var typeField = sheetField("Type", typeSelect);
+
+        var nameInput = sheetInput("", "text", "Rope, lantern, medkit…", "");
+        nameInput.className = "input";
+        var slotsInput = sheetInput("", "number", "1", "1");
+        slotsInput.className = "input";
+        slotsInput.min = "0";
+        slotsInput.max = "12";
+        slotsInput.step = "1";
+        var itemNameField = sheetField("Item name", nameInput);
+        var itemSlotsField = sheetField("Slots", slotsInput, "0 for worn or slotless gear.");
+
+        var magType = make("select", "input");
+        ["Pistol", "Buck", "Rifle", "Flare", "Archery", "Rare", "Misc", "Relevant"].forEach(function (type) {
+          var option = make("option", "", type);
+          option.value = type;
+          magType.appendChild(option);
+        });
+        var magCount = sheetInput("", "number", "1", "1");
+        magCount.className = "input";
+        magCount.min = "1";
+        magCount.max = "12";
+        magCount.step = "1";
+        var magTypeField = sheetField("Mag type", magType);
+        var magCountField = sheetField("Mags", magCount);
+
+        var rationCount = sheetInput("", "number", "1", "1");
+        rationCount.className = "input";
+        rationCount.min = "1";
+        rationCount.max = "12";
+        rationCount.step = "1";
+        var rationField = sheetField("Rations", rationCount,
+          "Each Ration takes one inventory slot.");
+
+        var actions = make("div", "sheet-modal__actions");
+        var cancel = make("button", "button button--tiny button--ghost", "Cancel");
+        cancel.type = "button";
+        cancel.addEventListener("click", close);
+        var add = make("button", "button button--tiny", "Add item");
+        add.type = "submit";
+        actions.appendChild(cancel);
+        actions.appendChild(add);
+
+        function syncTypeFields() {
+          var type = typeSelect.value;
+          itemNameField.hidden = type !== "item";
+          itemSlotsField.hidden = type !== "item";
+          magTypeField.hidden = type !== "mag";
+          magCountField.hidden = type !== "mag";
+          rationField.hidden = type !== "ration";
+          add.textContent = type === "mag" ? "Add Mags"
+            : type === "ration" ? "Add Rations" : "Add item";
+        }
+        typeSelect.addEventListener("change", syncTypeFields);
+        syncTypeFields();
+
+        formEl.appendChild(typeField);
+        formEl.appendChild(itemNameField);
+        formEl.appendChild(itemSlotsField);
+        formEl.appendChild(magTypeField);
+        formEl.appendChild(magCountField);
+        formEl.appendChild(rationField);
+        formEl.appendChild(actions);
+        formEl.addEventListener("submit", function (event) {
+          event.preventDefault();
+          var type = typeSelect.value;
+          if (type === "mag") {
+            var amount = addMags(magType.value, magCount.value);
+            close();
+            scheduleSave();
+            recordHistory();
+            setStatus("Added " + amount + " " + magType.value + " Mag" +
+              (amount === 1 ? "" : "s") + ".", "ok");
+            return;
+          }
+          if (type === "ration") {
+            var rations = addRations(rationCount.value);
+            close();
+            scheduleSave();
+            recordHistory();
+            setStatus("Added " + rations + " Ration" + (rations === 1 ? "" : "s") + ".", "ok");
+            return;
+          }
+          var name = nameInput.value.trim() || "Item";
+          var slots = Math.max(0, Math.min(12, Number(slotsInput.value) || 0));
+          addInventoryItem({ name: name, slots: slots });
+          close();
+          scheduleSave();
+          recordHistory();
+          setStatus("Added " + name + ".", "ok");
+        });
+        body.appendChild(formEl);
+      });
+    }
+
+    function renderMags() {
+      magsList.replaceChildren();
+      var types = Object.keys(mags).filter(function (type) {
+        return Number(mags[type]) > 0;
+      });
+      if (!types.length) {
+        magsList.appendChild(make("span", "play-empty", "No Mags carried."));
+        return;
+      }
+      types.forEach(function (type) {
+        var row = make("div", "play-mag-row");
+        row.appendChild(make("span", "play-mag-name", type));
+        var minus = make("button", "button button--tiny skill-step", "−");
+        minus.type = "button";
+        minus.setAttribute("aria-label", "Remove one " + type + " Mag");
+        var count = make("strong", "play-mag-count", String(mags[type]));
+        var plus = make("button", "button button--tiny skill-step", "+");
+        plus.type = "button";
+        plus.setAttribute("aria-label", "Add one " + type + " Mag");
+        minus.addEventListener("click", function () {
+          mags[type] = Math.max(0, (Number(mags[type]) || 0) - 1);
+          if (!mags[type]) delete mags[type];
+          renderMags();
+          updateInventoryMeter();
+          renderWeaponAmmo();
+          scheduleSave();
+          recordHistory();
+        });
+        plus.addEventListener("click", function () {
+          mags[type] = (Number(mags[type]) || 0) + 1;
+          renderMags();
+          updateInventoryMeter();
+          renderWeaponAmmo();
+          scheduleSave();
+          recordHistory();
+        });
+        row.appendChild(minus);
+        row.appendChild(count);
+        row.appendChild(plus);
+        magsList.appendChild(row);
+      });
+    }
+
+    function renderGear() {
+      renderInventoryList();
+      renderMags();
+      updateInventoryMeter();
+    }
+
+    function migrateLegacyInventory() {
+      if (inventoryItems.length) return;
+      var lines = [];
+      [form.elements.rations, form.elements.inventory, form.elements.junk].forEach(function (field) {
+        if (!field || !field.value) return;
+        field.value.split(/\n/).forEach(function (line) {
+          var clean = line.trim().replace(/^-\s*/, "");
+          if (!clean) return;
+          if (/starting gear/i.test(clean) || /^[A-Za-z ]+ · (active|passive)$/i.test(clean)) return;
+          lines.push(clean);
+        });
+      });
+      var seen = {};
+      lines.forEach(function (line) {
+        if (/^mags?\s*:/i.test(line)) {
+          var count = Number((line.match(/(\d+)/) || [])[1]) || 0;
+          if (count) mags.Relevant = (Number(mags.Relevant) || 0) + count;
+          return;
+        }
+        var magMatch = line.match(/(\d+)\s+(?:relevant\s+)?mags?\b/i);
+        if (magMatch && !/^mags?\s*:/i.test(line)) {
+          if (!Object.keys(mags).length) {
+            mags.Relevant = (Number(mags.Relevant) || 0) + Number(magMatch[1]);
+          }
+          line = line.replace(magMatch[0], "").replace(/\band\s*$/i, "").trim();
+          if (!line) return;
+        }
+        var weapon = catalog.find(function (candidate) {
+          return line.toLowerCase().indexOf(candidate.name.toLowerCase()) !== -1;
+        });
+        if (weapon && collectWeapons().some(function (carried) {
+          return carried.name === weapon.name;
+        })) return;
+        var slots = weapon ? (RULES.weaponSize(weapon) === "small" ? 1 : 2) : 1;
+        if (/^headgear\b/i.test(line) ||
+            (/\barmor\b/i.test(line) && !/unworn|spare/i.test(line))) slots = 0;
+        var key = line + "|" + slots;
+        if (seen[key]) return;
+        seen[key] = true;
+        inventoryItems.push({ name: line, slots: slots });
+      });
+    }
+
+    function applyStartingMags(creationState) {
+      mags = {};
+      if (!RULES) return;
+      var types = [];
+      (creationState.weapons || []).forEach(function (weapon) {
+        var type = RULES.magTypeForWeapon(weapon);
+        if (type && types.indexOf(type) === -1) types.push(type);
+      });
+      if (!types.length) types.push("Relevant");
+      var pattern = RULES.loadoutPattern(creationState.loadout);
+      var total = pattern.mags;
+      var origin = RULES.getOrigin(creationState.origin);
+      if (origin && origin.rules && origin.rules.extraMag) total += origin.rules.extraMag;
+      for (var i = 0; i < total; i += 1) {
+        var type = types[i % types.length];
+        mags[type] = (Number(mags[type]) || 0) + 1;
+      }
+    }
+
+    function renderAbilityRoster() {
+      if (!abilityRosterEl) return;
+      var openAbilities = {};
+      abilityRosterEl.querySelectorAll("details[data-ability-id][open]").forEach(function (details) {
+        openAbilities[details.dataset.abilityId] = true;
+      });
+      abilityRosterEl.replaceChildren();
+      if (!RULES) {
+        abilityRosterEl.appendChild(make("p", "sheet-note",
+          "Structured abilities are unavailable because the rules data did not load."));
+        return;
+      }
+      var entries = abilityRosterState.ids.map(function (id) {
+        return RULES.getAbility(id);
+      }).filter(Boolean);
+      if (!entries.length) {
+        abilityRosterEl.appendChild(make("p", "sheet-note",
+          "No structured abilities selected yet. Use the step-by-step builder to choose them."));
+        return;
+      }
+      var typeGroups = [
+        ["passive", "Passive"],
+        ["active", "Active"],
+        ["actions", "Actions"],
+        ["downtime", "Downtime"],
+        ["other", "Other"]
+      ];
+      typeGroups.forEach(function (group) {
+        var items = entries.filter(function (ability) {
+          return RULES.abilityTypeGroup(ability) === group[0];
+        }).sort(function (a, b) {
+          return String(a.type || "").localeCompare(String(b.type || "")) ||
+            String(a.displayName || a.name).localeCompare(String(b.displayName || b.name));
+        });
+        if (!items.length) return;
+        var section = make("div", "ability-roster__group");
+        section.appendChild(make("h3", "ability-roster__title",
+          group[1] + " · " + items.length));
+        items.forEach(function (ability) {
+          var copy = {};
+          Object.keys(ability).forEach(function (key) { copy[key] = ability[key]; });
+          if (copy.options && copy.options.length) {
+            var choice = abilityRosterState.abilityChoices[copy.id];
+            copy.chosenOption = copy.options.find(function (option) {
+              return option.id === choice ||
+                (choice && option.name.toLowerCase() === String(choice).toLowerCase());
+            }) || null;
+          }
+          var details = renderPlayAbility(copy);
+          if (openAbilities[copy.id]) details.open = true;
+          section.appendChild(details);
+        });
+        abilityRosterEl.appendChild(section);
+      });
+    }
+
+    function resetAbilityUses(kind) {
+      if (!RULES) return;
+      abilityRosterState.ids.forEach(function (id) {
+        var ability = RULES.getAbility(id);
+        var usage = ability ? RULES.abilityUsage(ability, currentKeyStat()) : null;
+        if (usage && usage.limited && usage.reset === kind) {
+          abilityUses[id] = 0;
+        }
+      });
+      scheduleSave();
+      recordHistory();
+      renderAbilityRoster();
+    }
+
+    restResetButton.addEventListener("click", function () {
+      resetAbilityUses("rest");
+      setStatus("Rest uses reset.", "ok");
+    });
+
+    dayResetButton.addEventListener("click", function () {
+      resetAbilityUses("day");
+      setStatus("Daily and downtime uses reset.", "ok");
+    });
+
+    function refreshStructuredAbilities() {
+      if (!RULES || !abilityRosterEl) return;
+      syncSkillAbilities();
+      abilityRosterState.ids = RULES.abilitiesFor(currentSelection()).map(function (ability) {
+        return ability.id;
+      });
+      renderAbilityRoster();
+      applySkillAbilitiesToSheet();
+    }
+
+    function renderWeaponTagCell(td, tags) {
+      td.replaceChildren();
+      var parsed = RULES ? RULES.parseWeaponTags(tags) : [];
+      if (!parsed.length) {
+        td.appendChild(make("span", "play-empty", "—"));
+        return;
+      }
+      parsed.forEach(function (tag) {
+        var chip = make("span", "weapon-tag", tag.name);
+        chip.title = tag.description;
+        chip.setAttribute("data-tip", tag.description);
+        chip.setAttribute("aria-label", tag.name + ": " + tag.description);
+        td.appendChild(chip);
+      });
+    }
+
+    function addWeaponRow(weapon) {
+      weapon = weapon || {};
+      var catalogWeapon = catalog.find(function (candidate) {
+        return candidate.name === weapon.name;
+      });
+      var ammoType = weapon.ammoType || weapon.magType ||
+        (RULES ? RULES.magTypeForWeapon(catalogWeapon || weapon) : "");
+      var row = make("div", "weapon-row");
+      row.dataset.tags = weapon.tags || "";
+      row.dataset.ammoType = ammoType;
+      row.dataset.shots = String(Math.max(0, Number(weapon.shots) || 0));
+      row.dataset.category = weapon.category || (catalogWeapon ? catalogWeapon.category : "");
+
+      var top = make("div", "weapon-row__top");
+      var name = sheetInput("", "text", "Weapon name", weapon.name || "");
+      name.className = "input sheet-weapon-input weapon-name";
+      name.dataset.field = "name";
+      name.setAttribute("aria-label", "Weapon name");
+      name.addEventListener("input", function () {
+        name.title = name.value;
+        updateInventoryMeter();
+      });
+      var size = make("span", "weapon-size",
+        RULES && RULES.weaponSize(catalogWeapon || weapon) === "small" ? "Small" : "Large");
+      var remove = make("button", "button button--tiny button--danger weapon-remove", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Remove weapon");
+      remove.addEventListener("click", function () {
+        var weaponName = name.value.trim() || "this weapon";
+        if (!window.confirm("Remove " + weaponName + "?")) return;
+        row.remove();
+        renderWeaponAmmo();
+        renderWeaponCalcs();
+        updateInventoryMeter();
+        scheduleSave();
+        recordHistory();
+      });
+      top.appendChild(name);
+      top.appendChild(size);
+      top.appendChild(remove);
+      row.appendChild(top);
+
+      var meta = make("div", "weapon-row__meta");
+      [
+        ["skill", weapon.skill || "", "Skill"],
+        ["limit", weapon.limit || "", "Limit"]
+      ].forEach(function (entry) {
+        var field = make("label", "weapon-mini");
+        field.appendChild(make("span", "weapon-mini__label", entry[2]));
+        var input = sheetInput("", "text", "", entry[1]);
+        input.className = "input sheet-weapon-input";
+        input.dataset.field = entry[0];
+        input.setAttribute("aria-label", "Weapon " + entry[0]);
+        input.title = entry[1];
+        input.addEventListener("input", function () {
+          input.title = input.value;
+          if (entry[0] === "limit") renderWeaponAmmo();
+        });
+        field.appendChild(input);
+        meta.appendChild(field);
+      });
+
+      var damageField = make("label", "weapon-mini weapon-mini--damage");
+      damageField.appendChild(make("span", "weapon-mini__label", "Damage"));
+      var damage = sheetInput("", "text", "", weapon.damage || "");
+      damage.className = "input sheet-weapon-input";
+      damage.dataset.field = "damage";
+      damage.setAttribute("aria-label", "Weapon damage");
+      damage.title = weapon.damage || "";
+      damage.addEventListener("input", function () {
+        damage.title = damage.value;
+        renderWeaponCalcs();
+      });
+      damageField.appendChild(damage);
+      var calc = make("span", "weapon-calc");
+      damageField.appendChild(calc);
+      meta.appendChild(damageField);
+      row.appendChild(meta);
+
+      var ammoHost = make("div", "weapon-row__ammo");
+      ammoHost.hidden = true;
+      row.appendChild(ammoHost);
+
+      var tagsCell = make("div", "weapon-tags-cell");
+      renderWeaponTagCell(tagsCell, row.dataset.tags);
+      row.appendChild(tagsCell);
+      weaponBody.appendChild(row);
+    }
+
+    function weaponFromRow(row) {
+      var weapon = {};
+      row.querySelectorAll(".sheet-weapon-input").forEach(function (input) {
+        weapon[input.dataset.field] = input.value;
+      });
+      weapon.tags = row.dataset.tags || "";
+      weapon.category = row.dataset.category || "";
+      weapon.ammoType = row.dataset.ammoType || "";
+      weapon.shots = Math.max(0, Number(row.dataset.shots) || 0);
+      return weapon;
+    }
+
+    function collectWeapons() {
+      return Array.prototype.map.call(weaponBody.querySelectorAll(".weapon-row"), weaponFromRow)
+        .filter(function (weapon) {
+          return weapon.name || weapon.skill || weapon.limit || weapon.damage || weapon.tags;
+        });
+    }
+
+    function applyWeapons(list) {
+      weaponBody.replaceChildren();
+      (list || []).forEach(function (weapon) { addWeaponRow(weapon); });
+    }
+
+    addWeaponButton.addEventListener("click", function () {
+      var weapon = catalog[Number(catalogSelect.value)];
+      if (!weapon) return;
+      addWeaponRow(weapon);
+      renderDerived();
+      scheduleSave();
+      recordHistory();
+    });
+    applyWeapons([]);
+
+    addInventoryButton.addEventListener("click", function () {
+      openInventoryItemDialog();
+    });
+
+    addMagButton.addEventListener("click", function () {
+      var type = magTypeSelect.value;
+      if (!type) return;
+      mags[type] = (Number(mags[type]) || 0) + 1;
+      renderMags();
+      updateInventoryMeter();
+      renderWeaponAmmo();
+      scheduleSave();
+      recordHistory();
+    });
+
+    bagBonusInput.addEventListener("input", function () {
+      updateInventoryMeter();
+      scheduleSave();
+    });
+
+    function collect() {
+      var data = { version: 1, savedAt: new Date().toISOString(), attributes: {} };
+      form.querySelectorAll(".input").forEach(function (input) {
+        if (!input.name || input.name === "import") return;
+        if (input.name.indexOf("attr") === 0) {
+          data.attributes[input.name.slice(4)] = input.value;
+        } else {
+          data[input.name] = input.value;
+        }
+      });
+      data.weapons = collectWeapons();
+      data.skills = {};
+      SKILL_NAMES.forEach(function (skill) {
+        data.skills[skill] = skillState[skill] || 0;
+      });
+      data.combatTraining = collectCombatTraining();
+      data.abilityIds = abilityRosterState.ids.slice();
+      data.skillAbilities = {};
+      Object.keys(abilityRosterState.skillAbilities).forEach(function (skill) {
+        data.skillAbilities[skill] = abilityRosterState.skillAbilities[skill].slice();
+      });
+      data.abilityChoices = {};
+      Object.keys(abilityRosterState.abilityChoices).forEach(function (abilityId) {
+        data.abilityChoices[abilityId] = abilityRosterState.abilityChoices[abilityId];
+      });
+      data.abilityUses = {};
+      Object.keys(abilityUses).forEach(function (abilityId) {
+        data.abilityUses[abilityId] = abilityUses[abilityId];
+      });
+      data.inventoryItems = inventoryItems.map(function (item) {
+        return { name: item.name || "", slots: Number(item.slots) || 0 };
+      });
+      data.mags = {};
+      Object.keys(mags).forEach(function (type) {
+        data.mags[type] = Number(mags[type]) || 0;
+      });
+      data.majorActions = Math.max(0, Math.min(1, Number(actionState.major) || 0));
+      data.minorActions = Math.max(0, Math.min(2, Number(actionState.minor) || 0));
+      return data;
+    }
+
+    function apply(data) {
+      if (!data || typeof data !== "object") return false;
+      form.querySelectorAll(".input").forEach(function (input) {
+        if (!input.name || input.name === "import") return;
+        var value;
+        if (input.name.indexOf("attr") === 0) {
+          value = (data.attributes || {})[input.name.slice(4)];
+        } else {
+          value = data[input.name];
+        }
+        if (input.name === "archetype" && value && RULES) {
+          var importedArchetype = RULES.getArchetype(value);
+          if (importedArchetype && importedArchetype.slug) value = importedArchetype.slug;
+        }
+        if (value !== undefined && value !== null) input.value = value;
+      });
+      applyWeapons(Array.isArray(data.weapons) ? data.weapons : []);
+      var importedStructuredInventory = Array.isArray(data.inventoryItems);
+      inventoryItems = (Array.isArray(data.inventoryItems) ? data.inventoryItems : [])
+        .map(function (item) {
+          return {
+            name: item && item.name ? String(item.name) : "",
+            slots: Math.max(0, Number(item && item.slots) || 0)
+          };
+        }).filter(function (item) {
+          return item.name || item.slots;
+        });
+      mags = {};
+      Object.keys(data.mags || {}).forEach(function (type) {
+        var count = Number(data.mags[type]) || 0;
+        if (count > 0) mags[type] = count;
+      });
+      actionState = {
+        major: Math.max(0, Math.min(1, Number(data.majorActions) || 0)),
+        minor: Math.max(0, Math.min(2, Number(data.minorActions) || 0))
+      };
+      if (actionState.major > 0) actionState.minor = 0;
+      else if (actionState.minor > 0) actionState.major = 0;
+      if (form.elements.exhaustion) {
+        form.elements.exhaustion.value = String(Math.max(0, Math.min(6,
+          Number(data.exhaustion) || 0)));
+      }
+      if (form.elements.armorBonus) {
+        var importedMutation = RULES ? RULES.getMutation(data.mutation) : null;
+        var importedArmorBonus = importedMutation && !importedMutation.rules.cannotWearArmor
+          ? importedMutation.rules.bonusArmor || 0
+          : 0;
+        form.elements.armorBonus.value = data.armorBonus !== undefined
+          ? String(data.armorBonus)
+          : String(importedArmorBonus);
+      }
+      var storedSkills = data.skills || {};
+      SKILL_NAMES.forEach(function (skill) {
+        var value = storedSkills[skill];
+        if (value === undefined && skill === "Distracting") {
+          value = storedSkills.Distraction;
+        }
+        setSkillRank(skill, value || 0, false);
+      });
+      setCombatTraining(Array.isArray(data.combatTraining) ? data.combatTraining : []);
+      abilityRosterState.skillAbilities = data.skillAbilities || {};
+      abilityRosterState.abilityChoices = data.abilityChoices || {};
+      abilityUses = data.abilityUses || {};
+      abilityRosterState.ids = Array.isArray(data.abilityIds) ? data.abilityIds.slice() : [];
+      if (RULES && !abilityRosterState.ids.length &&
+          (data.archetype || data.mutation || data.origin)) {
+        refreshStructuredAbilities();
+      } else {
+        renderAbilityRoster();
+      }
+      if (!importedStructuredInventory) migrateLegacyInventory();
+      renderGear();
+      updateArchetypeReference();
+      renderDerived();
+      return true;
+    }
+
+    var historyUndo = [];
+    var historyRedo = [];
+    var historyCurrent = "";
+    var historyTimer = null;
+    var historySuspended = false;
+
+    function historySnapshot() {
+      var data = collect();
+      delete data.savedAt;
+      return JSON.stringify(data);
+    }
+
+    function updateHistoryButtons() {
+      if (!undoButton || !redoButton) return;
+      var blocked = body.classList.contains("is-creating");
+      undoButton.disabled = blocked || !historyUndo.length;
+      redoButton.disabled = blocked || !historyRedo.length;
+    }
+
+    function resetHistory() {
+      window.clearTimeout(historyTimer);
+      historyTimer = null;
+      historyUndo = [];
+      historyRedo = [];
+      historySuspended = false;
+      historyCurrent = historySnapshot();
+      updateHistoryButtons();
+    }
+
+    function commitHistory() {
+      if (historySuspended) return;
+      window.clearTimeout(historyTimer);
+      historyTimer = null;
+      var current = historySnapshot();
+      if (current === historyCurrent) return;
+      historyUndo.push(historyCurrent);
+      if (historyUndo.length > 80) historyUndo.shift();
+      historyRedo = [];
+      historyCurrent = current;
+      updateHistoryButtons();
+    }
+
+    function queueHistory() {
+      if (historySuspended) return;
+      window.clearTimeout(historyTimer);
+      historyTimer = window.setTimeout(commitHistory, 450);
+    }
+
+    function recordHistory() {
+      if (historySuspended) return;
+      commitHistory();
+    }
+
+    function restoreHistory(snapshot, message) {
+      historySuspended = true;
+      apply(JSON.parse(snapshot));
+      setEditing(body.classList.contains("is-editing"));
+      updatePlayHeader();
+      historySuspended = false;
+      historyCurrent = historySnapshot();
+      saveLocal();
+      updateHistoryButtons();
+      if (message) setStatus(message, "ok");
+    }
+
+    function undoSheet() {
+      if (historySuspended || body.classList.contains("is-creating")) return;
+      commitHistory();
+      if (!historyUndo.length) return;
+      historyRedo.push(historyCurrent);
+      restoreHistory(historyUndo.pop(), "Undid the last change.");
+    }
+
+    function redoSheet() {
+      if (historySuspended || body.classList.contains("is-creating")) return;
+      commitHistory();
+      if (!historyRedo.length) return;
+      historyUndo.push(historyCurrent);
+      restoreHistory(historyRedo.pop(), "Redid the change.");
+    }
+
+    function archetypeFatigue(archetype, bod) {
+      if (!archetype) return null;
+      if (RULES) {
+        var ruleValue = RULES.fatigue(archetype.slug, bod);
+        if (ruleValue !== null) return ruleValue;
+      }
+      var value = archetype.fatigue.base + archetype.fatigue.perBody * (Number(bod) || 0);
+      return Math.max(archetype.fatigue.minimum || 0, value);
+    }
+
+    function updateFatigue() {
+      var archetype = archetypeBySlug.get(archetypeSelect.value);
+      var max = archetypeFatigue(archetype, form.elements.attrBOD.value);
+      if (max !== null) form.elements.fatigueMax.value = String(max);
+      renderDerived();
+    }
+
+    function updateArchetypeReference() {
+      reference.replaceChildren();
+      var archetype = archetypeBySlug.get(archetypeSelect.value);
+      if (!archetype) {
+        reference.hidden = true;
+        return;
+      }
+      reference.hidden = false;
+      reference.appendChild(make("p", "chapter__kicker", "At the table"));
+      reference.appendChild(make("h2", "", displayTitle(archetype.name)));
+      reference.appendChild(make("p", "sheet-reference__tagline", archetype.tagline));
+      var list = make("ul", "sheet-reference__abilities");
+      archetype.abilities.forEach(function (ability) {
+        var item = make("li");
+        item.appendChild(make("strong", "", ability.name + " — "));
+        item.appendChild(document.createTextNode(ability.summary));
+        list.appendChild(item);
+      });
+      reference.appendChild(list);
+      reference.appendChild(el("a", "button button--ghost", "Open archetype page",
+        archetypeHref(archetype.slug)));
+    }
+
+    function setStatus(message, kind) {
+      status.textContent = message;
+      status.dataset.kind = kind || "";
+    }
+
+    function updatePlayHeader() {
+      var name = form.elements.name ? form.elements.name.value.trim() : "";
+      playName.textContent = name || "Character sheet";
+      syncIdentityDisplay();
+    }
+
+    function setEditing(enabled) {
+      body.classList.toggle("is-editing", !!enabled);
+      identitySection.querySelectorAll(".sheet-grid input,.sheet-grid select,.sheet-grid textarea")
+        .forEach(function (field) {
+        field.disabled = !enabled;
+      });
+      statsGrid.querySelectorAll("input,select").forEach(function (field) {
+        field.disabled = !enabled;
+      });
+      ["fatigue", "stress"].forEach(function (name) {
+        if (form.elements[name]) form.elements[name].disabled = false;
+      });
+      weaponBody.querySelectorAll(".sheet-weapon-input").forEach(function (field) {
+        field.disabled = !enabled;
+      });
+      editButton.textContent = enabled ? "Done" : "Edit";
+      editButton.setAttribute("aria-pressed", enabled ? "true" : "false");
+      editButton.title = enabled
+        ? "Lock identity and automatic choices again."
+        : "Unlock identity and automatic choices for correction.";
+      if (!enabled) {
+        var changed = false;
+        SKILL_NAMES.forEach(function (skill) {
+          var minimum = autoSkillMinimum(skill);
+          if ((skillState[skill] || 0) < minimum) {
+            setSkillRank(skill, minimum, false);
+            changed = true;
+          }
+        });
+        refreshSkillLocks();
+        if (changed) refreshStructuredAbilities();
+      }
+    }
+
+    function enterPlayMode() {
+      body.classList.remove("is-creating");
+      body.classList.add("has-character");
+      creationPanel.open = false;
+      setEditing(false);
+      updatePlayHeader();
+      updateHistoryButtons();
+    }
+
+    function savedSheetExists() {
+      try {
+        return !!window.localStorage.getItem(SHEET_KEY);
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function enterCreationMode() {
+      body.classList.remove("has-character");
+      body.classList.add("is-creating");
+      creationBackToSheet.hidden = !savedSheetExists();
+      creationPanel.open = true;
+      setEditing(true);
+      renderCreationStep(true);
+      updateHistoryButtons();
+      creationPanel.scrollIntoView({ block: "start" });
+    }
+
+    var saveTimer = null;
+    function scheduleSave() {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(saveLocal, 600);
+    }
+
+    function saveLocal() {
+      window.clearTimeout(saveTimer);
+      try {
+        window.localStorage.setItem(SHEET_KEY, JSON.stringify(collect()));
+        setStatus("Saved locally at " + new Date().toLocaleTimeString() + ".", "ok");
+      } catch (error) {
+        setStatus("Could not save locally: " + error.message, "error");
+      }
+    }
+
+    archetypeSelect.addEventListener("change", function () {
+      applyArchetype();
+      updateFatigue();
+      updateArchetypeReference();
+      refreshStructuredAbilities();
+      scheduleSave();
+    });
+    originSelect.addEventListener("change", function () {
+      applyOrigin();
+      renderDerived();
+      refreshStructuredAbilities();
+      scheduleSave();
+    });
+    mutationSelect.addEventListener("change", function () {
+      applyMutation();
+      renderDerived();
+      refreshStructuredAbilities();
+      scheduleSave();
+    });
+    reasonSelect.addEventListener("change", function () {
+      renderDerived();
+      scheduleSave();
+    });
+    form.elements.attrBOD.addEventListener("input", function () {
+      updateFatigue();
+      scheduleSave();
+    });
+    ["fatigue", "fatigueMax"].forEach(function (name) {
+      var input = form.elements[name];
+      if (!input) return;
+      input.addEventListener("input", clampFatigue);
+    });
+    ["AGL", "SOL", "WIT", "MEL", "BLS"].forEach(function (key) {
+      var input = form.elements["attr" + key];
+      if (!input) return;
+      input.addEventListener("input", function () {
+        renderDerived();
+        scheduleSave();
+      });
+    });
+    form.elements.armor.addEventListener("change", function () {
+      if (RULES && form.elements.armorBonus) {
+        var mutation = RULES.getMutation(mutationSelect.value);
+        form.elements.armorBonus.value = mutation && !mutation.rules.cannotWearArmor
+          ? String(mutation.rules.bonusArmor || 0)
+          : "0";
+      }
+      renderDerived();
+      scheduleSave();
+    });
+    form.addEventListener("input", function () {
+      scheduleSave();
+      queueHistory();
+    });
+    form.addEventListener("change", recordHistory);
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+    });
+    form.elements.name.addEventListener("input", updatePlayHeader);
+
+    saveButton.addEventListener("click", saveLocal);
+    undoButton.addEventListener("click", undoSheet);
+    redoButton.addEventListener("click", redoSheet);
+
+    document.addEventListener("keydown", function (event) {
+      var key = String(event.key || "").toLowerCase();
+      var modifier = event.ctrlKey || event.metaKey;
+      if (!modifier || (key !== "z" && key !== "y")) return;
+      if (!body.classList.contains("has-character") ||
+          body.classList.contains("is-creating") ||
+          document.querySelector(".sheet-modal")) return;
+      if (event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+      if (key === "y" || event.shiftKey) {
+        event.preventDefault();
+        redoSheet();
+      } else {
+        event.preventDefault();
+        undoSheet();
+      }
+    });
+
+    newCharacterButton.addEventListener("click", function () {
+      enterCreationMode();
+    });
+
+    editButton.addEventListener("click", function () {
+      var enabled = !body.classList.contains("is-editing");
+      setEditing(enabled);
+      scheduleSave();
+      recordHistory();
+    });
+
+    exportButton.addEventListener("click", function () {
+      var data = collect();
+      var name = (data.name || "cartographer").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var anchor = make("a");
+      anchor.href = url;
+      anchor.download = "blackout-" + name + ".json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setStatus("Exported " + anchor.download + ".", "ok");
+    });
+
+    function importCharacterFile(file) {
+      if (!file) return;
+      if (body.classList.contains("is-creating") && savedSheetExists() &&
+          !window.confirm("Import this character and replace the sheet saved in this browser?")) {
+        return;
+      }
+      var reader = new FileReader();
+      reader.addEventListener("load", function () {
+        try {
+          var data = JSON.parse(reader.result);
+          if (!apply(data)) throw new Error("The file did not contain a character object.");
+          try {
+            window.localStorage.removeItem(CREATION_KEY);
+          } catch (error) {
+            /* Ignore storage failures. */
+          }
+          creation = creationDefaultState();
+          enterPlayMode();
+          saveLocal();
+          resetHistory();
+          setStatus("Imported " + file.name + ".", "ok");
+        } catch (error) {
+          setStatus("Import failed: " + error.message, "error");
+          if (body.classList.contains("is-creating")) {
+            setCreationStatus("Import failed: " + error.message, "error");
+          }
+        }
+      });
+      reader.readAsText(file);
+    }
+
+    importInput.addEventListener("change", function () {
+      importCharacterFile(importInput.files && importInput.files[0]);
+      importInput.value = "";
+    });
+
+    clearButton.addEventListener("click", function () {
+      if (!window.confirm("Clear this sheet? Export first if you want to keep it.")) return;
+      form.reset();
+      inventoryItems = [];
+      mags = {};
+      actionState = { major: 0, minor: 0 };
+      SKILL_NAMES.forEach(function (skill) { setSkillRank(skill, 0, false); });
+      setCombatTraining([]);
+      abilityRosterState.ids = [];
+      abilityRosterState.skillAbilities = {};
+      abilityRosterState.abilityChoices = {};
+      abilityUses = {};
+      renderAbilityRoster();
+      applyWeapons([]);
+      renderGear();
+      renderDerived();
+      window.localStorage.removeItem(SHEET_KEY);
+      updateArchetypeReference();
+      creation = creationDefaultState();
+      try {
+        window.localStorage.removeItem(CREATION_KEY);
+      } catch (error) {
+        /* Ignore storage failures. */
+      }
+      enterCreationMode();
+      resetHistory();
+      setStatus("Sheet cleared.", "");
+    });
+
+    var stored = null;
+    try {
+      stored = JSON.parse(window.localStorage.getItem(SHEET_KEY) || "null");
+    } catch (error) {
+      stored = null;
+    }
+    if (stored) {
+      apply(stored);
+      setStatus("Loaded your local sheet.", "ok");
+    } else if (selected) {
+      applyArchetype();
+      updateFatigue();
+      updateArchetypeReference();
+      setStatus("Started from " + selected.name + ".", "");
+    } else {
+      updateArchetypeReference();
+    }
+
+    /* ---------- Step-by-step creation ---------- */
+
+    function creationDefaultState() {
+      var attributes = {};
+      var array = [1, 1, 1, 2, 2, 3];
+      ATTR_KEYS.forEach(function (key, index) { attributes[key] = array[index]; });
+      var skills = {};
+      SKILL_NAMES.forEach(function (skill) { skills[skill] = 0; });
+      return {
+        step: 0,
+        name: "",
+        mutation: "",
+        origin: "",
+        reason: "",
+        archetype: "",
+        attributes: attributes,
+        attributesTouched: false,
+        skills: skills,
+        skillAbilities: {},
+        combatTraining: [],
+        abilityChoices: {},
+        weapons: [],
+        loadout: "large-small",
+        armor: "1",
+        armorBonus: 0,
+        headgear: false
+      };
+    }
+
+    function normalizeCreationState(raw) {
+      var state = creationDefaultState();
+      if (!raw || typeof raw !== "object") return state;
+      state.step = Math.max(0, Math.min(CREATION_STEPS.length - 1, Number(raw.step) || 0));
+      ["name", "mutation", "origin", "reason", "archetype", "loadout", "armor"].forEach(function (key) {
+        if (typeof raw[key] === "string") state[key] = raw[key];
+      });
+      if (state.loadout !== "small") state.loadout = "large-small";
+      state.attributesTouched = !!raw.attributesTouched;
+      if (raw.attributes) {
+        ATTR_KEYS.forEach(function (key) {
+          var value = Number(raw.attributes[key]);
+          if (isFinite(value)) state.attributes[key] = Math.max(0, Math.min(4, value));
+        });
+      }
+      if (raw.skills) {
+        SKILL_NAMES.forEach(function (skill) {
+          var stored = raw.skills[skill];
+          if (stored === undefined && skill === "Distracting") {
+            stored = raw.skills.Distraction;
+          }
+          var value = Number(stored);
+          if (isFinite(value)) state.skills[skill] = Math.max(0, Math.min(2, value));
+        });
+      }
+      if (raw.skillAbilities && typeof raw.skillAbilities === "object") {
+        Object.keys(raw.skillAbilities).forEach(function (skill) {
+          if (SKILL_NAMES.indexOf(skill) === -1) return;
+          var ids = raw.skillAbilities[skill];
+          if (Array.isArray(ids)) {
+            state.skillAbilities[skill] = ids.filter(function (id) {
+              return typeof id === "string" && id;
+            }).slice(0, 2);
+          }
+        });
+      }
+      if (Array.isArray(raw.combatTraining)) {
+        state.combatTraining = raw.combatTraining.filter(function (name) {
+          return typeof name === "string" && name;
+        });
+      }
+      if (raw.abilityChoices && typeof raw.abilityChoices === "object") {
+        Object.keys(raw.abilityChoices).forEach(function (abilityId) {
+          if (typeof raw.abilityChoices[abilityId] === "string") {
+            state.abilityChoices[abilityId] = raw.abilityChoices[abilityId];
+          }
+        });
+      }
+      if (isFinite(Number(raw.armorBonus))) {
+        state.armorBonus = Number(raw.armorBonus);
+      }
+      if (Array.isArray(raw.weapons)) {
+        state.weapons = raw.weapons.filter(function (weapon) {
+          return weapon && typeof weapon.name === "string" && weapon.name;
+        }).map(function (weapon) {
+          return {
+            name: weapon.name,
+            skill: String(weapon.skill || ""),
+            limit: String(weapon.limit || ""),
+            damage: String(weapon.damage || ""),
+            tags: String(weapon.tags || "")
+          };
+        });
+      }
+      state.headgear = !!raw.headgear;
+      if (state.mutation === "Junker") state.origin = "";
+      return state;
+    }
+
+    var creationDraft = null;
+    try {
+      creationDraft = JSON.parse(window.localStorage.getItem(CREATION_KEY) || "null");
+    } catch (error) {
+      creationDraft = null;
+    }
+    var creation = normalizeCreationState(creationDraft);
+    if (!creationDraft && selected) {
+      creation.archetype = selected.slug;
+      creation.attributes = suggestedAttributeValues(selected);
+    }
+
+    var mutationEntries = RULES ? RULES.mutations : [];
+    var originEntries = RULES ? RULES.origins : [];
+    var archetypeEntries = RULES ? RULES.archetypes : [];
+
+    function creationMutationEntry() {
+      return RULES ? RULES.getMutation(creation.mutation) : null;
+    }
+
+    function creationOriginEntry() {
+      return RULES ? RULES.getOrigin(creation.origin) : null;
+    }
+
+    function creationArchetypeEntry() {
+      return RULES ? RULES.getArchetype(creation.archetype) : null;
+    }
+
+    function isJunker() {
+      var mutation = creationMutationEntry();
+      return !!(mutation && mutation.rules.skipsOrigin) || creation.mutation === "Junker";
+    }
+
+    function saveCreationDraft() {
+      try {
+        window.localStorage.setItem(CREATION_KEY, JSON.stringify(creation));
+      } catch (error) {
+        /* Local storage can be unavailable in private mode. */
+      }
+    }
+
+    function creationReasonOption() {
+      if (RULES) {
+        var ruleReason = RULES.getReason(creation.reason);
+        if (ruleReason) {
+          return {
+            id: ruleReason.id,
+            name: ruleReason.name,
+            attr: ruleReason.attribute,
+            attrName: ruleReason.attributeLabel,
+            prompt: ruleReason.prompt || ""
+          };
+        }
+      }
+      return REASON_OPTIONS.find(function (reason) {
+        return reason.name === creation.reason;
+      }) || null;
+    }
+
+    function creationFinalAttributes() {
+      if (RULES) return RULES.finalAttributes(creation.attributes, creation.reason);
+      var values = {};
+      ATTR_KEYS.forEach(function (key) {
+        var value = Number(creation.attributes[key]);
+        values[key] = isFinite(value) ? value : 0;
+      });
+      var reason = creationReasonOption();
+      if (reason && values[reason.attr] !== undefined) values[reason.attr] += 1;
+      return values;
+    }
+
+    function creationSkillBudget() {
+      if (RULES) return RULES.trainingBreakdown(creation).total;
+      return creation.reason ? 2 : 0;
+    }
+
+    function creationSkillUsed() {
+      return SKILL_NAMES.reduce(function (total, skill) {
+        return total + (Number(creation.skills[skill]) || 0);
+      }, 0);
+    }
+
+    function creationAutoSkillMinimum(skill) {
+      var origin = creationOriginEntry();
+      return origin && origin.training && origin.training.skill === skill ? 1 : 0;
+    }
+
+    function seedCreationTraining() {
+      SKILL_NAMES.forEach(function (skill) { creation.skills[skill] = 0; });
+      creation.skillAbilities = {};
+      var origin = creationOriginEntry();
+      if (origin && origin.training.skill &&
+          SKILL_NAMES.indexOf(origin.training.skill) !== -1) {
+        creation.skills[origin.training.skill] = 1;
+      }
+    }
+
+    function creationCombatTraining() {
+      if (RULES) {
+        var combat = RULES.combatTrainingFor(creation);
+        var parts = [combat.summary];
+        if (combat.granted.length) parts.push("Granted: " + combat.granted.join(", "));
+        combat.notes.forEach(function (note) { parts.push(note); });
+        return parts.filter(Boolean).join(" · ");
+      }
+      return "";
+    }
+
+    function weaponSize(weapon) {
+      if (RULES) return RULES.weaponSize(weapon);
+      return /\bSMALL\b/i.test(String(weapon.tags || "")) ? "small" : "large";
+    }
+
+    function weaponIsHeavy(weapon) {
+      if (RULES) return RULES.weaponIsHeavy(weapon);
+      return /\bHEAVY\b/i.test(String(weapon.tags || ""));
+    }
+
+    function creationWeaponCounts() {
+      var counts = { large: 0, small: 0 };
+      creation.weapons.forEach(function (weapon) {
+        counts[weaponSize(weapon)] += 1;
+      });
+      return counts;
+    }
+
+    function creationWeaponsValid() {
+      if (RULES) {
+        return RULES.weaponsValid(creation.weapons, creation.loadout,
+          creationFinalAttributes().BOD).ok;
+      }
+      var counts = creationWeaponCounts();
+      return creation.loadout === "small"
+        ? counts.large === 0 && counts.small === 3
+        : counts.large === 1 && counts.small === 1;
+    }
+
+    function creationWeaponsMessage() {
+      if (RULES) {
+        return RULES.weaponsValid(creation.weapons, creation.loadout,
+          creationFinalAttributes().BOD).message;
+      }
+      return creation.loadout === "small"
+        ? "Choose exactly 3 Small weapons."
+        : "Choose exactly 1 Large weapon and 1 Small weapon.";
+    }
+
+    function creationWeaponLimit() {
+      if (RULES) {
+        var pattern = RULES.loadoutPattern(creation.loadout);
+        return pattern.label + " · " + pattern.detail;
+      }
+      return creation.loadout === "small"
+        ? "3 Small weapons · 4 relevant Mags"
+        : "1 Large weapon + 1 Small weapon · 3 relevant Mags";
+    }
+
+    function creationArmorOptions() {
+      if (RULES) {
+        return RULES.armorOptions(creationSelection()).map(function (option) {
+          return [option.value, option.label];
+        });
+      }
+      var attributes = creationFinalAttributes();
+      var options = [["1", "Light armor (Armor 1)"]];
+      if (attributes.BOD >= 1) options.push(["2", "Medium armor (Armor 2)"]);
+      if (creation.origin === "Hired Gun" && attributes.BOD >= 2) {
+        options.push(["4", "Heavy armor (Armor 4)"]);
+      }
+      return options;
+    }
+
+    function normalizedArmor() {
+      if (RULES) {
+        var ruleOption = RULES.normalizedArmor(creationSelection(), creation.armor);
+        if (ruleOption) {
+          creation.armor = ruleOption.value;
+          creation.armorBonus = ruleOption.bonusArmor || 0;
+          return ruleOption.value;
+        }
+      }
+      var allowed = creationArmorOptions().map(function (entry) { return entry[0]; });
+      return allowed.indexOf(String(creation.armor)) !== -1 ? String(creation.armor) : "1";
+    }
+
+    function armorLabel(value) {
+      var labels = {
+        "0": "None",
+        "1": "Light",
+        "2": "Medium",
+        "3": "Natural",
+        "4": "Heavy / powered"
+      };
+      return labels[String(value)] || "Light";
+    }
+
+    function creationAttributesValid() {
+      if (RULES) return RULES.attributesValid(creation.attributes).valid;
+      var total = 0;
+      var valid = true;
+      ATTR_KEYS.forEach(function (key) {
+        var value = Number(creation.attributes[key]);
+        if (!isFinite(value) || value < 0 || value > 4 || Math.floor(value) !== value) valid = false;
+        total += isFinite(value) ? value : 0;
+      });
+      return valid && total === 10;
+    }
+
+    function creationFirstProblem() {
+      if (!creation.mutation) return { step: 1, message: "Choose a mutation before continuing." };
+      if (!isJunker() && !creation.origin) {
+        return { step: 2, message: "Choose an origin, or a Junker mutation to skip it." };
+      }
+      if (!creation.reason) return { step: 3, message: "Choose a reason before continuing." };
+      if (!creation.archetype) return { step: 4, message: "Choose an archetype before continuing." };
+      if (RULES) {
+        var choiceProblems = RULES.abilityChoiceProblems(creation);
+        if (choiceProblems.length) return { step: 4, message: choiceProblems[0] };
+        var trainingProblems = RULES.trainingProblems(creation);
+        if (trainingProblems.length) return { step: 5, message: trainingProblems[0] };
+      }
+      if (!creationAttributesValid()) {
+        return { step: 6, message: "Assign exactly 10 points, with every attribute between 0 and 4." };
+      }
+      if (!creationWeaponsValid()) return { step: 7, message: creationWeaponsMessage() };
+      return null;
+    }
+
+    function creationStepDone(index) {
+      switch (CREATION_STEPS[index].id) {
+        case "name": return !!creation.name.trim();
+        case "mutation": return !!creation.mutation;
+        case "origin": return isJunker() || !!creation.origin;
+        case "reason": return !!creation.reason;
+        case "archetype": return !!creation.archetype &&
+          (!RULES || RULES.abilityChoiceProblems(creation).length === 0);
+        case "training": return creationSkillUsed() > 0 &&
+          (!RULES || RULES.trainingProblems(creation).length === 0);
+        case "attributes": return !!creation.archetype && creationAttributesValid();
+        case "loadout": return creationWeaponsValid();
+        default: return false;
+      }
+    }
+
+    var creationPanel = make("details", "creation-panel");
+    var creationSummary = make("summary", "creation-panel__summary");
+    creationSummary.appendChild(make("span", "creation-panel__title", "Step-by-step character creation"));
+    var creationSummaryMeta = make("span", "creation-panel__meta",
+      "9 steps · mutation → origin → reason → archetype → training → attributes → loadout → review");
+    creationSummary.appendChild(creationSummaryMeta);
+    creationPanel.appendChild(creationSummary);
+
+    var creationBodyEl = make("div", "creation-panel__body");
+    var creationIntro = make("div", "creation-intro");
+    creationIntro.appendChild(make("p", "",
+      "Answer each prompt in the order the book presents them. The guide fills in abilities, " +
+      "skill ranks, gear, and derived stats. Your sheet changes only when you press Create cartographer."));
+    creationIntro.appendChild(make("p", "creation-note",
+      "Already have a sheet? It stays as it is until you create a new cartographer. " +
+      "You can also import an existing character JSON to skip the guide."));
+    var creationImportInput = make("input");
+    creationImportInput.type = "file";
+    creationImportInput.accept = "application/json,.json";
+    creationImportInput.hidden = true;
+    creationImportInput.setAttribute("aria-label", "Import a character JSON");
+    creationImportInput.addEventListener("change", function () {
+      importCharacterFile(creationImportInput.files && creationImportInput.files[0]);
+      creationImportInput.value = "";
+    });
+    creationIntro.appendChild(creationImportInput);
+    var creationImportButton = make("button", "button button--tiny creation-import",
+      "Import character JSON");
+    creationImportButton.type = "button";
+    creationImportButton.addEventListener("click", function () {
+      creationImportInput.click();
+    });
+    creationIntro.appendChild(creationImportButton);
+    var creationBackToSheet = make("button", "button button--tiny button--ghost creation-back",
+      "Back to saved sheet");
+    creationBackToSheet.type = "button";
+    creationBackToSheet.hidden = true;
+    creationBackToSheet.addEventListener("click", function () {
+      if (savedSheetExists()) enterPlayMode();
+    });
+    creationIntro.appendChild(creationBackToSheet);
+    creationBodyEl.appendChild(creationIntro);
+
+    var creationProgress = make("ol", "creation-progress");
+    var creationProgressButtons = [];
+    CREATION_STEPS.forEach(function (step, index) {
+      var item = make("li", "creation-progress__item");
+      var button = make("button", "creation-progress__step", (index + 1) + ". " + step.label);
+      button.type = "button";
+      button.addEventListener("click", function () { goToStep(index, true); });
+      item.appendChild(button);
+      creationProgress.appendChild(item);
+      creationProgressButtons.push(button);
+    });
+    creationBodyEl.appendChild(creationProgress);
+
+    var creationStepEl = make("div", "creation-step");
+    creationStepEl.id = "creation-step";
+
+    var creationStatus = make("p", "creation-status");
+    creationStatus.setAttribute("role", "status");
+    creationStatus.setAttribute("aria-live", "polite");
+
+    var creationNav = make("div", "creation-nav");
+    var creationRestart = make("button", "button button--ghost", "Start over");
+    creationRestart.type = "button";
+    var creationNavButtons = make("div", "creation-nav__buttons");
+    var creationBack = make("button", "button button--ghost", "Back");
+    creationBack.type = "button";
+    var creationNext = make("button", "button", "Next");
+    creationNext.type = "button";
+    creationNavButtons.appendChild(creationBack);
+    creationNavButtons.appendChild(creationNext);
+    creationNav.appendChild(creationRestart);
+    creationNav.appendChild(creationNavButtons);
+
+    var creationWorkbench = make("div", "creation-workbench");
+    var creationMain = make("div", "creation-main");
+    creationMain.appendChild(creationStepEl);
+    creationMain.appendChild(creationStatus);
+    creationMain.appendChild(creationNav);
+    var creationDossier = make("aside", "creation-dossier");
+    creationDossier.setAttribute("aria-label", "Your cartographer so far");
+    creationWorkbench.appendChild(creationMain);
+    creationWorkbench.appendChild(creationDossier);
+    creationBodyEl.appendChild(creationWorkbench);
+    creationPanel.appendChild(creationBodyEl);
+
+    function setCreationStatus(message, kind) {
+      creationStatus.textContent = message || "";
+      creationStatus.dataset.kind = kind || "";
+    }
+
+    function refreshCreationProgress() {
+      creationProgressButtons.forEach(function (button, index) {
+        if (index === creation.step) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+        if (creationStepDone(index)) button.classList.add("is-done");
+        else button.classList.remove("is-done");
+      });
+      renderCreationDossier();
+    }
+
+    function renderCreationDossier() {
+      if (!creationDossier) return;
+      creationDossier.replaceChildren();
+      var header = make("div", "creation-dossier__head");
+      header.appendChild(make("p", "creation-dossier__kicker", "Your cartographer"));
+      header.appendChild(make("h3", "creation-dossier__name",
+        creation.name.trim() || "Unnamed cartographer"));
+      creationDossier.appendChild(header);
+
+      var mutation = creationMutationEntry();
+      var origin = creationOriginEntry();
+      var reason = creationReasonOption();
+      var archetype = creationArchetypeEntry();
+      var identity = make("dl", "creation-dossier__facts");
+      [
+        ["Mutation", mutation ? mutation.displayName : "—"],
+        ["Origin", isJunker() ? "Junker (no Origin)" : (origin ? origin.displayName : "—")],
+        ["Reason", reason ? reason.name + " (+1 " + reason.attr + ")" : "—"],
+        ["Archetype", archetype ? archetype.displayName : "—"]
+      ].forEach(function (entry) {
+        var row = make("div", "creation-dossier__fact");
+        row.appendChild(make("dt", "", entry[0]));
+        row.appendChild(make("dd", "", entry[1]));
+        identity.appendChild(row);
+      });
+      creationDossier.appendChild(identity);
+
+      var derived = creationDerived();
+      if (derived) {
+        var attrs = make("div", "creation-dossier__stats");
+        ATTR_KEYS.forEach(function (key) {
+          var stat = make("span", "creation-dossier__stat");
+          stat.appendChild(make("span", "creation-dossier__stat-key", key));
+          stat.appendChild(make("strong", "creation-dossier__stat-value",
+            String(derived.attributes[key])));
+          attrs.appendChild(stat);
+        });
+        creationDossier.appendChild(attrs);
+        var derivedLine = make("p", "creation-dossier__derived",
+          "Fatigue " + (derived.fatigue === null ? "—" : derived.fatigue) +
+          " · Defense " + derived.defense +
+          " · Stress " + derived.stressThreshold +
+          (derived.armor ? " · " + derived.armor.label : ""));
+        creationDossier.appendChild(derivedLine);
+      }
+
+      var used = creationSkillUsed();
+      var budget = creationSkillBudget();
+      var training = make("div", "creation-dossier__section");
+      training.appendChild(make("h4", "creation-dossier__title",
+        "Training · " + used + " / " + budget + " ranks"));
+      var skillLines = SKILL_NAMES.filter(function (skill) {
+        return (creation.skills[skill] || 0) > 0;
+      }).map(function (skill) {
+        var chosen = (creation.skillAbilities[skill] || []).length;
+        return skill + " " + creation.skills[skill] +
+          (chosen ? " · " + chosen + " ability" + (chosen === 1 ? "" : "ies") : "");
+      });
+      if (skillLines.length) {
+        var skillList = make("ul", "creation-dossier__list");
+        skillLines.forEach(function (line) { skillList.appendChild(make("li", "", line)); });
+        training.appendChild(skillList);
+      } else {
+        training.appendChild(make("p", "creation-note", "No skill ranks assigned yet."));
+      }
+      var combat = RULES ? RULES.combatTrainingFor(creation) : null;
+      if (combat) {
+        var combatNames = unique((combat.chosen || []).concat(combat.skills || [], combat.granted || []));
+        if (combatNames.length) {
+          training.appendChild(make("p", "creation-dossier__note",
+            "Combat: " + combatNames.join(" · ")));
+        }
+      }
+      creationDossier.appendChild(training);
+
+      var abilities = creationAbilities();
+      var abilitySection = make("div", "creation-dossier__section");
+      abilitySection.appendChild(make("h4", "creation-dossier__title",
+        "Abilities · " + abilities.length + " picked"));
+      if (abilities.length) {
+        var abilityList = make("div", "creation-dossier__abilities");
+        abilities.forEach(function (ability) {
+          var item = make("div", "creation-dossier__ability");
+          var top = make("div", "creation-dossier__ability-top");
+          top.appendChild(make("strong", "", ability.displayName || ability.name));
+          top.appendChild(make("span", "creation-dossier__ability-type",
+            ability.type || ability.kind || "Ability"));
+          item.appendChild(top);
+          if (ability.chosenOption) {
+            item.appendChild(make("p", "creation-dossier__ability-option",
+              "Chosen: " + (ability.chosenOption.displayName || ability.chosenOption.name)));
+          }
+          if (ability.category === "skill") {
+            item.appendChild(make("p", "creation-dossier__ability-source",
+              "Skill · " + ability.skill));
+          }
+          abilityList.appendChild(item);
+        });
+        abilitySection.appendChild(abilityList);
+      } else {
+        abilitySection.appendChild(make("p", "creation-note",
+          "Choose a mutation, origin, and archetype to see their abilities."));
+      }
+      creationDossier.appendChild(abilitySection);
+
+      var loadout = make("div", "creation-dossier__section");
+      loadout.appendChild(make("h4", "creation-dossier__title", "Loadout"));
+      var armor = derived && derived.armor ? derived.armor.label : armorLabel(creation.armor);
+      loadout.appendChild(make("p", "creation-dossier__note", armor +
+        (creation.headgear ? " · Headgear" : "")));
+      if (creation.weapons.length) {
+        loadout.appendChild(make("p", "creation-dossier__note",
+          creation.weapons.map(function (weapon) { return weapon.name; }).join(" · ")));
+      } else {
+        loadout.appendChild(make("p", "creation-note", "No weapons selected yet."));
+      }
+      creationDossier.appendChild(loadout);
+    }
+
+    function goToStep(index, focus) {
+      creation.step = Math.max(0, Math.min(CREATION_STEPS.length - 1, Number(index) || 0));
+      saveCreationDraft();
+      renderCreationStep(focus);
+      if (!creationPanel.open) creationPanel.open = true;
+    }
+
+    function renderCreationStep(focus) {
+      var step = CREATION_STEPS[creation.step] || CREATION_STEPS[0];
+      creationStepEl.replaceChildren();
+      var title = make("h3", "creation-step__title", step.title);
+      title.id = "creation-step-title";
+      title.tabIndex = -1;
+      creationStepEl.setAttribute("aria-labelledby", "creation-step-title");
+      creationStepEl.appendChild(title);
+      var renderers = {
+        name: renderCreationNameStep,
+        mutation: renderCreationMutationStep,
+        origin: renderCreationOriginStep,
+        reason: renderCreationReasonStep,
+        archetype: renderCreationArchetypeStep,
+        training: renderCreationTrainingStep,
+        attributes: renderCreationAttributesStep,
+        loadout: renderCreationLoadoutStep,
+        review: renderCreationReviewStep
+      };
+      (renderers[step.id] || renderCreationNameStep)(creationStepEl);
+      creationIntro.hidden = creation.step !== 0;
+      creationBack.disabled = creation.step === 0;
+      creationNext.textContent = creation.step === CREATION_STEPS.length - 1
+        ? "Create cartographer"
+        : "Next";
+      creationSummaryMeta.textContent = "Step " + (creation.step + 1) + " of " +
+        CREATION_STEPS.length + " · " + step.label;
+      setCreationStatus("");
+      refreshCreationProgress();
+      if (focus) title.focus();
+    }
+
+    function creationRadioCard(name, value, checked, title, meta, lines, onChange) {
+      var label = make("label", "creation-option");
+      var input = make("input", "creation-option__input");
+      input.type = "radio";
+      input.name = name;
+      input.value = value;
+      input.checked = !!checked;
+      input.addEventListener("change", function () {
+        if (input.checked) onChange(value);
+      });
+      label.appendChild(input);
+      var body = make("span", "creation-option__body");
+      body.appendChild(make("span", "creation-option__title", title));
+      if (meta) body.appendChild(make("span", "creation-option__meta", meta));
+      (lines || []).forEach(function (line) {
+        if (line) body.appendChild(make("span", "creation-option__line", line));
+      });
+      label.appendChild(body);
+      return label;
+    }
+
+    function creationFieldset(legendText) {
+      var fieldset = make("fieldset", "creation-fieldset");
+      fieldset.appendChild(make("legend", "visually-hidden", legendText));
+      return fieldset;
+    }
+
+    function abilityNameSummary(entry) {
+      if (!entry || !entry.abilities.length) return "";
+      var names = entry.abilities.map(function (ability) {
+        return ability.displayName;
+      });
+      var shown = names.slice(0, 3).join(" · ");
+      return names.length > 3 ? shown + " · +" + (names.length - 3) + " more" : shown;
+    }
+
+    function renderAbilityEntries(container, title, abilities, emptyText, opts) {
+      var panel = make("div", "creation-detail");
+      panel.appendChild(make("h4", "creation-detail__title", title));
+      if (!abilities || !abilities.length) {
+        panel.appendChild(make("p", "creation-note", emptyText || "No abilities."));
+      } else {
+        abilities.forEach(function (ability) {
+          panel.appendChild(abilityCard(ability, {
+            skipOptions: !!(opts && opts.skipChoiceOptions && ability.chooseAtCreation)
+          }));
+        });
+      }
+      container.appendChild(panel);
+      return panel;
+    }
+
+    function renderEntryDetails(container, entry, kind) {
+      if (!entry) return;
+      if (entry.summary) {
+        container.appendChild(make("p", "creation-detail__summary", entry.summary));
+      }
+      renderAbilityEntries(container,
+        entry.displayName + " abilities", entry.abilities,
+        "This " + kind + " has no listed abilities.");
+      if (entry.traits && entry.traits.length) {
+        var traits = make("div", "creation-detail");
+        traits.appendChild(make("h4", "creation-detail__title", "Traits"));
+        var list = make("ul", "creation-detail__list");
+        entry.traits.forEach(function (trait) {
+          list.appendChild(make("li", "", trait));
+        });
+        traits.appendChild(list);
+        container.appendChild(traits);
+      }
+      if (entry.gear && entry.gear.length) {
+        var gear = make("div", "creation-detail");
+        gear.appendChild(make("h4", "creation-detail__title", "Starting gear"));
+        var gearList = make("ul", "creation-detail__list");
+        entry.gear.forEach(function (line) {
+          gearList.appendChild(make("li", "", line));
+        });
+        gear.appendChild(gearList);
+        container.appendChild(gear);
+      }
+      if (entry.rules) {
+        var ruleNotes = [];
+        if (entry.rules.skipsOrigin) ruleNotes.push("Does not choose an Origin.");
+        if (entry.rules.largeWeaponsHeavy) ruleNotes.push("Treats all Large weapons as Heavy.");
+        if (entry.rules.cannotWearArmor) ruleNotes.push("Cannot benefit from worn armor.");
+        if (entry.rules.noArmorBodyRequirement) ruleNotes.push("No BOD restriction for wearing armor.");
+        if (entry.rules.stressThresholdBonus) {
+          ruleNotes.push("Stress Threshold +" + entry.rules.stressThresholdBonus + ".");
+        }
+        if (entry.rules.lootBonus) ruleNotes.push("Loot rolls +" + entry.rules.lootBonus + ".");
+        if (entry.rules.extraInventory) ruleNotes.push("+" + entry.rules.extraInventory + " Inventory slots.");
+        if (ruleNotes.length) {
+          var notes = make("div", "creation-detail");
+          notes.appendChild(make("h4", "creation-detail__title", "Rules"));
+          var noteList = make("ul", "creation-detail__list");
+          ruleNotes.forEach(function (note) { noteList.appendChild(make("li", "", note)); });
+          notes.appendChild(noteList);
+          container.appendChild(notes);
+        }
+      }
+    }
+
+    function pruneAbilityChoices() {
+      var valid = {};
+      [creationMutationEntry(), creationOriginEntry(), creationArchetypeEntry()].forEach(function (entry) {
+        if (!entry) return;
+        entry.abilities.forEach(function (ability) {
+          if (!ability.chooseAtCreation || !ability.options.length) return;
+          var choice = creation.abilityChoices[ability.id];
+          var match = ability.options.find(function (option) {
+            return option.id === choice ||
+              (choice && option.name.toLowerCase() === String(choice).toLowerCase());
+          });
+          if (match) valid[ability.id] = match.id;
+        });
+      });
+      creation.abilityChoices = valid;
+    }
+
+    function renderAbilityChoice(container, ability) {
+      var fieldset = make("fieldset", "creation-fieldset creation-choice");
+      fieldset.appendChild(make("legend", "creation-detail__title",
+        "Choose one · " + ability.displayName));
+      var grid = make("div", "creation-options creation-options--inline");
+      ability.options.forEach(function (option) {
+        var label = make("label", "creation-option");
+        var input = make("input", "creation-option__input");
+        input.type = "radio";
+        input.name = "creation-choice-" + slugify(ability.id);
+        input.value = option.id;
+        input.checked = creation.abilityChoices[ability.id] === option.id ||
+          (creation.abilityChoices[ability.id] &&
+           String(creation.abilityChoices[ability.id]).toLowerCase() === option.name.toLowerCase());
+        input.addEventListener("change", function () {
+          if (!input.checked) return;
+          creation.abilityChoices[ability.id] = option.id;
+          saveCreationDraft();
+          refreshCreationProgress();
+          renderCreationDossier();
+          setCreationStatus("Chosen " + ability.displayName + ": " +
+            option.displayName + ".", "ok");
+        });
+        label.appendChild(input);
+        var body = make("span", "creation-option__body");
+        body.appendChild(make("span", "creation-option__title", option.displayName));
+        body.appendChild(make("span", "creation-option__line", option.text));
+        label.appendChild(body);
+        grid.appendChild(label);
+      });
+      fieldset.appendChild(grid);
+      container.appendChild(fieldset);
+    }
+
+    function creationSelection() {
+      return {
+        mutation: creation.mutation,
+        origin: creation.origin,
+        reason: creation.reason,
+        archetype: creation.archetype,
+        attributes: creation.attributes,
+        skills: creation.skills,
+        skillAbilities: creation.skillAbilities,
+        combatTraining: creation.combatTraining,
+        abilityChoices: creation.abilityChoices
+      };
+    }
+
+    function creationAbilities() {
+      return RULES ? RULES.abilitiesFor(creationSelection()) : [];
+    }
+
+    function creationDerived() {
+      if (RULES) return RULES.derive(creationSelection(), creation.armor);
+      return null;
+    }
+
+    function syncCreationSkillAbilities() {
+      Object.keys(creation.skillAbilities).forEach(function (skill) {
+        var rank = creation.skills[skill] || 0;
+        var valid = (creation.skillAbilities[skill] || []).filter(function (id) {
+          var ability = RULES && RULES.getAbility(id);
+          return ability && ability.category === "skill" && ability.skill === skill;
+        }).slice(0, rank);
+        if (valid.length) creation.skillAbilities[skill] = valid;
+        else delete creation.skillAbilities[skill];
+      });
+    }
+
+    function renderCombatTrainingSection(container) {
+      if (!RULES) return;
+      var combat = RULES.combatTrainingFor(creation);
+      var panel = make("div", "creation-detail");
+      panel.appendChild(make("h4", "creation-detail__title", "Combat training"));
+      panel.appendChild(make("p", "creation-note", combat.summary));
+      if (combat.granted.length) {
+        panel.appendChild(make("p", "creation-note",
+          "Granted: " + combat.granted.join(", ")));
+      }
+      combat.notes.forEach(function (note) {
+        panel.appendChild(make("p", "creation-note", note));
+      });
+
+      if (combat.mode === "choice") {
+        var pool = combat.pool.filter(function (name) {
+          return combat.granted.indexOf(name) === -1;
+        });
+        creation.combatTraining = unique((creation.combatTraining || []).filter(function (name) {
+          return pool.indexOf(name) !== -1;
+        })).slice(0, combat.count);
+        var grid = make("div", "combat-training-list");
+        var inputs = [];
+        function refreshCombatChoices() {
+          var chosen = creation.combatTraining || [];
+          inputs.forEach(function (input) {
+            input.checked = chosen.indexOf(input.value) !== -1;
+            input.disabled = !input.checked && chosen.length >= combat.count;
+          });
+        }
+        pool.forEach(function (name) {
+          var label = make("label", "combat-training");
+          var input = make("input");
+          input.type = "checkbox";
+          input.value = name;
+          input.addEventListener("change", function () {
+            var chosen = (creation.combatTraining || []).slice();
+            if (input.checked) {
+              if (chosen.length >= combat.count) {
+                input.checked = false;
+                setCreationStatus("You may choose only " + combat.count + " combat skills.",
+                  "error");
+                return;
+              }
+              chosen.push(name);
+            } else {
+              chosen = chosen.filter(function (value) { return value !== name; });
+            }
+            creation.combatTraining = unique(chosen);
+            saveCreationDraft();
+            refreshCombatChoices();
+            refreshCreationProgress();
+            renderCreationDossier();
+            setCreationStatus("");
+          });
+          label.appendChild(input);
+          label.appendChild(make("span", "", name));
+          var skill = RULES.combatSkills.find(function (candidate) {
+            return candidate.name === name;
+          });
+          label.appendChild(make("span", "combat-training__attr",
+            skill ? skill.attribute : ""));
+          grid.appendChild(label);
+          inputs.push(input);
+        });
+        refreshCombatChoices();
+        panel.appendChild(grid);
+      } else {
+        var fixed = unique((combat.skills || []).concat(combat.granted));
+        if (fixed.length) {
+          var chips = make("div", "creation-meters");
+          fixed.forEach(function (name) {
+            chips.appendChild(make("span", "creation-meter", name));
+          });
+          panel.appendChild(chips);
+        }
+      }
+      container.appendChild(panel);
+    }
+
+    function renderSkillAbilityChoices(container) {
+      if (!RULES) return;
+      var panel = make("div", "creation-detail creation-skill-abilities");
+      panel.appendChild(make("h4", "creation-detail__title", "Training abilities"));
+      var choices = RULES.skillChoicesFor(creation);
+      if (!choices.length) {
+        panel.appendChild(make("p", "creation-note",
+          "Raise a skill rank to choose its training ability."));
+        container.appendChild(panel);
+        return;
+      }
+      choices.forEach(function (entry) {
+        var block = make("div", "skill-ability-block");
+        var head = make("div", "skill-ability-block__head");
+        head.appendChild(make("h4", "skill-ability-block__title",
+          entry.skill.displayName + " · rank " + entry.rank));
+        head.appendChild(make("span", "chip",
+          entry.chosen.length + " / " + entry.rank + " chosen"));
+        block.appendChild(head);
+        block.appendChild(make("p", "creation-note", entry.skill.description));
+        entry.abilities.forEach(function (ability) {
+          block.appendChild(renderSkillChoiceCard(entry, ability, function () {
+            container.replaceChildren();
+            renderSkillAbilityChoices(container);
+          }));
+        });
+        panel.appendChild(block);
+      });
+      container.appendChild(panel);
+    }
+
+    function renderSkillChoiceCard(entry, ability, refresh) {
+      var checked = entry.chosen.indexOf(ability.id) !== -1;
+      var disabled = !checked && entry.chosen.length >= entry.rank;
+      var card = make("article", "ability-card ability-card--selectable " +
+        "ability-card--" + (ability.kind || "active"));
+      var head = make("div", "ability-card__head");
+      var label = make("label", "ability-choice");
+      var input = make("input");
+      input.type = "checkbox";
+      input.checked = checked;
+      input.disabled = disabled;
+      input.addEventListener("change", function () {
+        var chosen = (creation.skillAbilities[entry.skill.name] || []).slice();
+        if (input.checked) {
+          if (chosen.length >= entry.rank) {
+            input.checked = false;
+            setCreationStatus(entry.skill.name + " has only " + entry.rank +
+              " rank" + (entry.rank === 1 ? "" : "s") + " to spend.", "error");
+            return;
+          }
+          chosen.push(ability.id);
+        } else {
+          chosen = chosen.filter(function (id) { return id !== ability.id; });
+        }
+        creation.skillAbilities[entry.skill.name] = unique(chosen).slice(0, entry.rank);
+        saveCreationDraft();
+        refresh();
+        refreshCreationProgress();
+        renderCreationDossier();
+        setCreationStatus("");
+      });
+      label.appendChild(input);
+      label.appendChild(make("span", "", ability.displayName || ability.name));
+      head.appendChild(label);
+      head.appendChild(make("span", "chip chip--type", ability.type || "Ability"));
+      card.appendChild(head);
+      card.appendChild(make("p", "ability-card__source", abilitySourceLabel(ability)));
+      card.appendChild(make("p", "ability-card__description",
+        ability.description || ability.summary || ""));
+      appendAbilityDetails(card, ability);
+      return card;
+    }
+
+    function renderCreationNameStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "A name or handle is enough. You can leave it blank and fill it in later."));
+      var field = make("label", "field creation-name-field");
+      field.appendChild(make("span", "field__label", "Cartographer name"));
+      var input = sheetInput("creation-name", "text", "Who is left?", creation.name);
+      input.id = "creation-name";
+      input.addEventListener("input", function () {
+        creation.name = input.value;
+        saveCreationDraft();
+        refreshCreationProgress();
+      });
+      field.appendChild(input);
+      field.appendChild(make("span", "field__hint",
+        "Surnames are optional in the Blackout; a handle works just as well."));
+      container.appendChild(field);
+      container.appendChild(el("a", "button button--ghost", "Read the quickstart guide",
+        chapterHref("quickstart-guide")));
+    }
+
+    function renderCreationMutationStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "A mutation is what kind of freak your cartographer has become. " +
+        "Every ability below is a separate entry you can read before choosing."));
+      var fieldset = creationFieldset("Mutation");
+      var grid = make("div", "creation-options");
+      var details = make("div", "creation-selection-detail");
+      function refreshDetails() {
+        details.replaceChildren();
+        var entry = creationMutationEntry();
+        if (entry) renderEntryDetails(details, entry, "mutation");
+      }
+      mutationEntries.forEach(function (entry) {
+        var title = entry.displayName;
+        grid.appendChild(creationRadioCard(
+          "creation-mutation", title, creation.mutation === title, title,
+          abilityNameSummary(entry) || "Mutation",
+          [entry.summary],
+          function (value) {
+            creation.mutation = value;
+            if (entry.rules.skipsOrigin) {
+              creation.origin = "";
+              seedCreationTraining();
+            }
+            pruneAbilityChoices();
+            saveCreationDraft();
+            refreshDetails();
+            refreshCreationProgress();
+            renderCreationDossier();
+          }
+        ));
+      });
+      fieldset.appendChild(grid);
+      container.appendChild(fieldset);
+      container.appendChild(details);
+      refreshDetails();
+      container.appendChild(el("a", "button button--ghost", "Read Mutations and More",
+        chapterHref("mutations-and-more")));
+    }
+
+    function originTrainingLine(entry) {
+      if (!entry) return "Origin";
+      if (entry.training.flexible) {
+        return "Training: any " + entry.training.ranks + " non-combat skills";
+      }
+      if (entry.training.skill) return "Training: " + entry.training.skill;
+      if (entry.training.combatSkill) return "Training: " + entry.training.combatSkill;
+      return "Origin";
+    }
+
+    function renderCreationOriginStep(container) {
+      if (isJunker()) {
+        container.appendChild(make("p", "creation-step__hint",
+          "Junkers do not choose an Origin. Their created-soldier training and built-in gear " +
+          "are part of the Junker mutation."));
+        container.appendChild(make("p", "creation-notice", "Origin skipped · Junker"));
+        container.appendChild(el("a", "button button--ghost", "Read the Junker mutation",
+          chapterHref("mutations-and-more/junker")));
+        return;
+      }
+      container.appendChild(make("p", "creation-step__hint",
+        "Your Origin is what your cartographer did before the Blackout. " +
+        "It grants a trained skill, one or more abilities, and sometimes starting gear. " +
+        "Choosing an origin resets training ranks."));
+      var fieldset = creationFieldset("Origin");
+      var grid = make("div", "creation-options");
+      var details = make("div", "creation-selection-detail");
+      function refreshDetails() {
+        details.replaceChildren();
+        var entry = creationOriginEntry();
+        if (entry) renderEntryDetails(details, entry, "origin");
+      }
+      originEntries.forEach(function (entry) {
+        var title = entry.displayName;
+        var abilitySummary = abilityNameSummary(entry);
+        grid.appendChild(creationRadioCard(
+          "creation-origin", title, creation.origin === title, title,
+          originTrainingLine(entry) + (abilitySummary ? " · " + abilitySummary : ""),
+          [entry.summary],
+          function (value) {
+            creation.origin = value;
+            seedCreationTraining();
+            pruneAbilityChoices();
+            saveCreationDraft();
+            refreshDetails();
+            refreshCreationProgress();
+            renderCreationDossier();
+          }
+        ));
+      });
+      fieldset.appendChild(grid);
+      container.appendChild(fieldset);
+      container.appendChild(details);
+      refreshDetails();
+      container.appendChild(el("a", "button button--ghost", "Read Origins", chapterHref("origins")));
+    }
+
+    function renderCreationReasonStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "Every cartographer has a Reason: a call to action that grants +1 to one attribute " +
+        "and 2 ranks of non-combat training. Acting on it can also relieve 1 Stress. " +
+        "The book encourages writing your own Reason."));
+      var fieldset = creationFieldset("Reason");
+      var grid = make("div", "creation-options");
+      reasonOptions.forEach(function (reason) {
+        grid.appendChild(creationRadioCard(
+          "creation-reason", reason.name, creation.reason === reason.name, reason.name,
+          "+1 " + reason.attributeLabel + " (" + reason.attribute + ")",
+          [reason.prompt || "Act on this Reason to relieve 1 Stress."],
+          function (value) {
+            creation.reason = value;
+            saveCreationDraft();
+            refreshCreationProgress();
+            renderCreationDossier();
+          }
+        ));
+      });
+      fieldset.appendChild(grid);
+      container.appendChild(fieldset);
+      container.appendChild(make("p", "creation-note",
+        "For a custom Reason, pick the attribute bonus it should grant and note the wording on your sheet."));
+      container.appendChild(el("a", "button button--ghost", "Read the Reason rules", chapterHref("reason")));
+    }
+
+    function renderCreationArchetypeStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "Your Archetype is the defining mechanical feature of the character. " +
+        "It sets maximum Fatigue, combat training, and in-combat abilities. " +
+        "Its quick-start array can fill in attributes for you."));
+      var fieldset = creationFieldset("Archetype");
+      var grid = make("div", "creation-options");
+      var details = make("div", "creation-selection-detail");
+      function refreshDetails() {
+        details.replaceChildren();
+        var entry = creationArchetypeEntry();
+        if (!entry) return;
+        var panel = make("div", "creation-detail");
+        panel.appendChild(make("h4", "creation-detail__title",
+          entry.displayName + " abilities"));
+        entry.abilities.forEach(function (ability) {
+          panel.appendChild(abilityCard(ability, {
+            skipOptions: ability.chooseAtCreation
+          }));
+          if (ability.chooseAtCreation && ability.options.length) {
+            renderAbilityChoice(panel, ability);
+          }
+        });
+        details.appendChild(panel);
+      }
+      archetypeEntries.forEach(function (archetype) {
+        var fatigue = archetype.fatigue;
+        var meta = (archetype.keyStats || []).join(" / ") + " · Fatigue " +
+          fatigue.base + " + " + fatigue.perBody + "×BOD (min " + fatigue.minimum + ")";
+        grid.appendChild(creationRadioCard(
+          "creation-archetype", archetype.slug, creation.archetype === archetype.slug,
+          archetype.displayName, meta,
+          [archetype.tagline, "Training: " + archetype.training,
+            abilityNameSummary(archetype)],
+          function (value) {
+            creation.archetype = value;
+            var picked = RULES ? RULES.getArchetype(value) : null;
+            if (picked && !creation.attributesTouched) {
+              creation.attributes = RULES
+                ? RULES.suggestedAttributes(value)
+                : suggestedAttributeValues(picked);
+            }
+            if (picked && picked.combatTraining.mode === "fixed") {
+              creation.combatTraining = picked.combatTraining.skills.slice();
+            } else {
+              creation.combatTraining = [];
+            }
+            pruneAbilityChoices();
+            saveCreationDraft();
+            refreshDetails();
+            refreshCreationProgress();
+            renderCreationDossier();
+          }
+        ));
+      });
+      fieldset.appendChild(grid);
+      container.appendChild(fieldset);
+      container.appendChild(details);
+      refreshDetails();
+      container.appendChild(el("a", "button button--ghost", "Read Archetypes of the Blackout",
+        chapterHref("archetypes-of-the-blackout")));
+    }
+
+    function renderCreationTrainingStep(container) {
+      var breakdown = RULES ? RULES.trainingBreakdown(creation) : { components: [], total: 0 };
+      var budget = breakdown.total;
+      container.appendChild(make("p", "creation-step__hint",
+        "Spend the training ranks granted by your Reason, Archetype, and Origin. " +
+        "Each rank in a non-combat skill lets you choose one of that skill's abilities. " +
+        "Combat training avoids Difficulty with a weapon family."));
+
+      var meters = make("div", "creation-meters");
+      breakdown.components.forEach(function (component) {
+        meters.appendChild(make("span", "creation-meter",
+          component.label + " · " + component.ranks + " ranks"));
+      });
+      meters.appendChild(make("span", "creation-meter creation-meter--total",
+        "Total " + budget + " ranks"));
+      container.appendChild(meters);
+
+      var origin = creationOriginEntry();
+      if (origin && origin.training.skill) {
+        container.appendChild(make("p", "creation-note",
+          "Origin rank locked: " + origin.training.skill +
+          ". This rank cannot be removed."));
+      }
+      renderCombatTrainingSection(container);
+
+      var usedLine = make("p", "creation-note");
+      var skillList = make("div", "skill-list creation-skill-list");
+      var controls = [];
+      SKILL_NAMES.forEach(function (skill) {
+        var row = make("div", "skill-row");
+        row.appendChild(make("span", "skill-row__name", skill));
+        var minus = make("button", "button button--tiny skill-step", "−");
+        minus.type = "button";
+        var rank = make("strong", "skill-rank", String(creation.skills[skill] || 0));
+        var plus = make("button", "button button--tiny skill-step", "+");
+        plus.type = "button";
+        row.appendChild(minus);
+        row.appendChild(rank);
+        row.appendChild(plus);
+        skillList.appendChild(row);
+        controls.push({ minus: minus, plus: plus, rank: rank, skill: skill });
+      });
+
+      var skillAbilityHost = make("div", "creation-skill-ability-host");
+      function refreshSkillChoices() {
+        skillAbilityHost.replaceChildren();
+        renderSkillAbilityChoices(skillAbilityHost);
+      }
+
+      function refreshTraining() {
+        var currentUsed = creationSkillUsed();
+        var currentBudget = creationSkillBudget();
+        usedLine.textContent = "Ranks used " + currentUsed + " / " + currentBudget + ".";
+        usedLine.dataset.kind = currentUsed > currentBudget ? "error" : "";
+        controls.forEach(function (control) {
+          var rank = creation.skills[control.skill] || 0;
+          var minimum = creationAutoSkillMinimum(control.skill);
+          if (rank < minimum) {
+            rank = minimum;
+            creation.skills[control.skill] = minimum;
+          }
+          control.rank.textContent = String(rank);
+          control.minus.disabled = rank <= minimum;
+          control.minus.title = minimum
+            ? "Granted by origin; this rank cannot be removed."
+            : "";
+          control.plus.disabled = rank >= 2 || currentUsed >= currentBudget;
+        });
+      }
+
+      function finishCreationSkillChange() {
+        syncCreationSkillAbilities();
+        saveCreationDraft();
+        refreshTraining();
+        refreshSkillChoices();
+        refreshCreationProgress();
+        renderCreationDossier();
+        setCreationStatus("");
+      }
+
+      controls.forEach(function (control) {
+        control.plus.addEventListener("click", function () {
+          if (creationSkillUsed() >= creationSkillBudget()) {
+            setCreationStatus("You have spent all " + creationSkillBudget() +
+              " training ranks. Lower a skill before raising another.", "error");
+            return;
+          }
+          var current = creation.skills[control.skill] || 0;
+          if (current >= 2) return;
+          if (current === 0) {
+            chooseSkillAbility(control.skill, function (abilityId) {
+              if (!abilityId) return;
+              creation.skills[control.skill] = 1;
+              creation.skillAbilities[control.skill] = [abilityId];
+              finishCreationSkillChange();
+            });
+            return;
+          }
+          var chosen = (creation.skillAbilities[control.skill] || []).slice();
+          if (!chosen.length) {
+            chooseSkillAbility(control.skill, function (abilityId) {
+              if (!abilityId) return;
+              var other = otherSkillAbilityId(control.skill, [abilityId]);
+              creation.skills[control.skill] = 2;
+              creation.skillAbilities[control.skill] = [abilityId];
+              if (other) creation.skillAbilities[control.skill].push(other);
+              finishCreationSkillChange();
+            });
+            return;
+          }
+          var other = otherSkillAbilityId(control.skill, chosen);
+          if (other) chosen.push(other);
+          creation.skills[control.skill] = 2;
+          creation.skillAbilities[control.skill] = chosen.slice(0, 2);
+          finishCreationSkillChange();
+        });
+        control.minus.addEventListener("click", function () {
+          if ((creation.skills[control.skill] || 0) <=
+              creationAutoSkillMinimum(control.skill)) return;
+          creation.skills[control.skill] = (creation.skills[control.skill] || 0) - 1;
+          finishCreationSkillChange();
+        });
+      });
+
+      container.appendChild(usedLine);
+      container.appendChild(skillList);
+      container.appendChild(skillAbilityHost);
+      refreshTraining();
+      refreshSkillChoices();
+
+      var resetTraining = make("button", "button button--ghost button--tiny", "Reset ranks");
+      resetTraining.type = "button";
+      resetTraining.addEventListener("click", function () {
+        seedCreationTraining();
+        saveCreationDraft();
+        goToStep(5, true);
+      });
+      container.appendChild(resetTraining);
+    }
+
+    function renderCreationAttributesStep(container) {
+      var archetype = creationArchetypeEntry();
+      container.appendChild(make("p", "creation-step__hint",
+        "Assign the array 1, 1, 1, 2, 2, 3 to your six attributes. " +
+        "You may move points around, but no base attribute can start above 4. " +
+        "Your Reason bonus is added on top."));
+      if (archetype && archetype.suggestedArray) {
+        container.appendChild(make("p", "creation-note",
+          "Quick-start array for " + archetype.displayName + ": " +
+          archetype.suggestedArray + "."));
+      }
+      var actions = make("div", "creation-inline-actions");
+      var useSuggested = make("button", "button button--tiny", "Use suggested array");
+      useSuggested.type = "button";
+      var resetArray = make("button", "button button--tiny button--ghost", "Reset to 1, 1, 1, 2, 2, 3");
+      resetArray.type = "button";
+      actions.appendChild(useSuggested);
+      actions.appendChild(resetArray);
+      container.appendChild(actions);
+
+      var grid = make("div", "creation-attributes");
+      var inputs = {};
+      var bonusLabels = {};
+      ATTR_KEYS.forEach(function (key) {
+        var field = make("label", "creation-attribute");
+        field.appendChild(make("span", "creation-attribute__key", key));
+        var input = make("input", "input creation-attribute__input");
+        input.type = "number";
+        input.min = "0";
+        input.max = "4";
+        input.step = "1";
+        input.value = String(Number(creation.attributes[key]) || 0);
+        input.setAttribute("aria-label", key + " attribute");
+        input.addEventListener("input", function () {
+          creation.attributes[key] = Number(input.value) || 0;
+          creation.attributesTouched = true;
+          saveCreationDraft();
+          updateAttributeSummary();
+          refreshCreationProgress();
+        });
+        field.appendChild(input);
+        var bonus = make("span", "creation-attribute__bonus");
+        field.appendChild(bonus);
+        grid.appendChild(field);
+        inputs[key] = input;
+        bonusLabels[key] = bonus;
+      });
+      container.appendChild(grid);
+
+      var totalLine = make("p", "creation-note creation-points");
+      container.appendChild(totalLine);
+      var finalLine = make("p", "creation-note");
+      container.appendChild(finalLine);
+
+      function updateAttributeSummary() {
+        var total = 0;
+        var parents = [];
+        ATTR_KEYS.forEach(function (key) {
+          var value = Number(creation.attributes[key]);
+          if (isFinite(value)) total += value;
+        });
+        var reason = creationReasonOption();
+        ATTR_KEYS.forEach(function (key) {
+          var bonus = reason && reason.attr === key ? "+1 Reason" : "";
+          bonusLabels[key].textContent = bonus;
+          bonusLabels[key].hidden = !bonus;
+          if (reason && reason.attr === key) {
+            parents.push(key + " " + (Number(creation.attributes[key]) || 0) + " +1 = " +
+              creationFinalAttributes()[key]);
+          }
+        });
+        totalLine.textContent = "Base points: " + total + " / 10.";
+        totalLine.dataset.kind = total === 10 ? "ok" : "error";
+        finalLine.textContent = reason
+          ? "Reason bonus: " + reason.name + " · " + parents.join(" ")
+          : "Choose a Reason in the previous steps to add a +1 attribute bonus.";
+      }
+
+      function setAttributes(values, touched) {
+        ATTR_KEYS.forEach(function (key) {
+          var value = Number(values[key]);
+          creation.attributes[key] = isFinite(value) ? value : 0;
+          inputs[key].value = String(creation.attributes[key]);
+        });
+        creation.attributesTouched = !!touched;
+        saveCreationDraft();
+        updateAttributeSummary();
+        refreshCreationProgress();
+      }
+
+      useSuggested.addEventListener("click", function () {
+        if (!archetype) {
+          setCreationStatus("Choose an archetype first.", "error");
+          return;
+        }
+        setAttributes(suggestedAttributeValues(archetype), false);
+        setCreationStatus("Applied the " + displayTitle(archetype.name) + " quick-start array.", "ok");
+      });
+      resetArray.addEventListener("click", function () {
+        var defaults = {};
+        var array = [1, 1, 1, 2, 2, 3];
+        ATTR_KEYS.forEach(function (key, index) { defaults[key] = array[index]; });
+        setAttributes(defaults, true);
+        setCreationStatus("Reset to the standard 1, 1, 1, 2, 2, 3 array.", "ok");
+      });
+      updateAttributeSummary();
+    }
+
+    function renderCreationLoadoutStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "Choose body armor and a weapon loadout. All cartographers start with Light armor; " +
+        "Medium needs BOD 1, and only a Hired Gun may start with Heavy armor at BOD 2."));
+
+      var armorField = make("label", "field");
+      armorField.appendChild(make("span", "field__label", "Body armor"));
+      var armorSelectEl = make("select", "input");
+      creationArmorOptions().forEach(function (entry) {
+        var option = make("option", "", entry[1]);
+        option.value = entry[0];
+        armorSelectEl.appendChild(option);
+      });
+      armorSelectEl.value = normalizedArmor();
+      creation.armor = armorSelectEl.value;
+      armorSelectEl.addEventListener("change", function () {
+        creation.armor = armorSelectEl.value;
+        if (RULES) {
+          var selectedArmor = RULES.armorOptions(creationSelection()).find(function (option) {
+            return String(option.value) === String(creation.armor);
+          });
+          creation.armorBonus = selectedArmor ? selectedArmor.bonusArmor || 0 : 0;
+        }
+        saveCreationDraft();
+        refreshCreationProgress();
+        renderCreationDossier();
+      });
+      armorField.appendChild(armorSelectEl);
+      armorField.appendChild(make("span", "field__hint",
+        "Armor adds to Defense. Heavy armor also prevents adding AGL to Defense at the table."));
+      container.appendChild(armorField);
+
+      var fieldset = creationFieldset("Loadout pattern");
+      var patterns = make("div", "creation-options creation-options--inline");
+      [
+        ["large-small", "1 Large + 1 Small", "3 relevant Mags"],
+        ["small", "3 Small weapons", "4 relevant Mags"]
+      ].forEach(function (entry) {
+        patterns.appendChild(creationRadioCard(
+          "creation-loadout", entry[0], creation.loadout === entry[0], entry[1],
+          entry[2], [], function (value) {
+            creation.loadout = value;
+            if (value === "small") {
+              creation.weapons = creation.weapons.filter(function (weapon) {
+                return weaponSize(weapon) === "small";
+              });
+            }
+            saveCreationDraft();
+            goToStep(7, false);
+          }
+        ));
+      });
+      fieldset.appendChild(patterns);
+      container.appendChild(fieldset);
+
+      var countLine = make("p", "creation-note creation-points");
+      container.appendChild(countLine);
+
+      function refreshWeaponCounts() {
+        var counts = creationWeaponCounts();
+        countLine.textContent = "Chosen: " + counts.large + " Large · " + counts.small +
+          " Small. Target: " + creationWeaponLimit() + ".";
+        countLine.dataset.kind = creationWeaponsValid() ? "ok" : "error";
+      }
+
+      var attributes = creationFinalAttributes();
+      if (attributes.BOD < 2) {
+        creation.weapons = creation.weapons.filter(function (weapon) {
+          return !weaponIsHeavy(weapon);
+        });
+      }
+
+      var weaponHeading = make("p", "field__label", "Weapons from the rules");
+      container.appendChild(weaponHeading);
+      var picker = make("div", "creation-weapons");
+      catalog.forEach(function (weapon) {
+        var size = weaponSize(weapon);
+        var heavy = weaponIsHeavy(weapon);
+        var blockedByPattern = creation.loadout === "small" && size === "large";
+        var blockedByBody = heavy && attributes.BOD < 2;
+        var disabled = blockedByPattern || blockedByBody;
+        var checked = creation.weapons.some(function (chosen) {
+          return chosen.name === weapon.name;
+        });
+        if (disabled && checked) {
+          checked = false;
+          creation.weapons = creation.weapons.filter(function (chosen) {
+            return chosen.name !== weapon.name;
+          });
+        }
+        var option = make("label", "creation-weapon" + (disabled ? " is-disabled" : ""));
+        var input = make("input", "creation-weapon__input");
+        input.type = "checkbox";
+        input.checked = checked;
+        input.disabled = disabled;
+        input.addEventListener("change", function () {
+          creation.weapons = creation.weapons.filter(function (chosen) {
+            return chosen.name !== weapon.name;
+          });
+          if (input.checked) {
+            creation.weapons.push({
+              name: weapon.name,
+              skill: weapon.skill,
+              limit: weapon.limit,
+              damage: weapon.damage,
+              tags: weapon.tags,
+              category: weapon.category,
+              ammoType: RULES ? RULES.magTypeForWeapon(weapon) : ""
+            });
+          }
+          saveCreationDraft();
+          refreshWeaponCounts();
+          refreshCreationProgress();
+        });
+        option.appendChild(input);
+        var body = make("span", "creation-weapon__body");
+        body.appendChild(make("span", "creation-weapon__name", weapon.name));
+        body.appendChild(make("span", "creation-weapon__meta",
+          weapon.category + " · " + weapon.damage + (weapon.tags ? " · " + weapon.tags : "")));
+        option.appendChild(body);
+        option.appendChild(make("span", "creation-weapon__badge",
+          size === "small" ? "Small" : "Large"));
+        picker.appendChild(option);
+      });
+      container.appendChild(picker);
+      refreshWeaponCounts();
+
+      var clearWeapons = make("button", "button button--ghost button--tiny", "Clear weapons");
+      clearWeapons.type = "button";
+      clearWeapons.addEventListener("click", function () {
+        creation.weapons = [];
+        saveCreationDraft();
+        goToStep(7, false);
+      });
+      container.appendChild(clearWeapons);
+
+      var gearLines = [];
+      [creationMutationEntry(), creationOriginEntry()].forEach(function (entry) {
+        if (!entry) return;
+        entry.gear.forEach(function (line) {
+          gearLines.push(entry.displayName + ": " + line);
+        });
+      });
+      if (gearLines.length) {
+        var gearPanel = make("div", "creation-gear");
+        gearPanel.appendChild(make("p", "field__label", "Starting gear from mutation and origin"));
+        var gearList = make("ul", "creation-gear__list");
+        gearLines.forEach(function (line) {
+          gearList.appendChild(make("li", "", line));
+        });
+        gearPanel.appendChild(gearList);
+        container.appendChild(gearPanel);
+      }
+
+      var origin = creationOriginEntry();
+      if (origin && origin.rules.headgear) {
+        var headgearLabel = make("label", "creation-check");
+        var headgearInput = make("input");
+        headgearInput.type = "checkbox";
+        headgearInput.checked = !!creation.headgear;
+        headgearInput.addEventListener("change", function () {
+          creation.headgear = headgearInput.checked;
+          saveCreationDraft();
+        });
+        headgearLabel.appendChild(headgearInput);
+        headgearLabel.appendChild(make("span", "",
+          "Start with Headgear (+1 Armor; -1 WIT in social encounters)"));
+        container.appendChild(headgearLabel);
+      }
+
+      container.appendChild(make("p", "creation-note",
+        "Mags are added to your inventory when you create the cartographer. " +
+        "Heavy weapons require BOD 2."));
+    }
+
+    function renderCreationReviewStep(container) {
+      container.appendChild(make("p", "creation-step__hint",
+        "Check the choices below. Pressing Create cartographer writes them to the sheet, " +
+        "saves it in this browser, and closes the guide."));
+
+      var problem = creationFirstProblem();
+      if (problem) {
+        container.appendChild(make("p", "creation-notice", problem.message));
+        var fix = make("button", "button button--ghost", "Go to " + CREATION_STEPS[problem.step].label);
+        fix.type = "button";
+        fix.addEventListener("click", function () { goToStep(problem.step, true); });
+        container.appendChild(fix);
+      }
+
+      var review = make("dl", "creation-review");
+      function addRow(label, value) {
+        var row = make("div", "creation-review__row");
+        row.appendChild(make("dt", "creation-review__term", label));
+        row.appendChild(make("dd", "creation-review__value", value));
+        review.appendChild(row);
+      }
+      function addListRow(label, lines) {
+        var row = make("div", "creation-review__row");
+        row.appendChild(make("dt", "creation-review__term", label));
+        var value = make("dd", "creation-review__value");
+        if (!lines.length) {
+          value.textContent = "None";
+        } else {
+          var list = make("ul", "creation-review__list");
+          lines.forEach(function (line) { list.appendChild(make("li", "", line)); });
+          value.appendChild(list);
+        }
+        row.appendChild(value);
+        review.appendChild(row);
+      }
+
+      var derived = creationDerived();
+      var finalAttrs = derived ? derived.attributes : creationFinalAttributes();
+      var reason = creationReasonOption();
+      var archetype = creationArchetypeEntry();
+      var fatigue = derived ? derived.fatigue : null;
+      var defense = derived ? derived.defense : 0;
+      var stress = derived ? derived.stressThreshold : 0;
+      var armor = derived ? derived.armor : null;
+      var skillLines = SKILL_NAMES.filter(function (skill) {
+        return (creation.skills[skill] || 0) > 0;
+      }).map(function (skill) {
+        var chosen = (creation.skillAbilities[skill] || []).map(function (id) {
+          var ability = RULES && RULES.getAbility(id);
+          return ability ? (ability.displayName || ability.name) : "";
+        }).filter(Boolean);
+        return skill + " · rank " + creation.skills[skill] +
+          (chosen.length ? " · " + chosen.join(", ") : "");
+      });
+      var weaponLines = creation.weapons.map(function (weapon) {
+        return weapon.name + " · " + (weaponSize(weapon) === "small" ? "Small" : "Large") +
+          (weapon.damage ? " · " + weapon.damage : "");
+      });
+      var combat = RULES ? RULES.combatTrainingFor(creation) : null;
+      var combatLines = combat
+        ? unique((combat.chosen || []).concat(combat.skills || [], combat.granted || []))
+        : [];
+      var gearLines = [];
+      [creationMutationEntry(), creationOriginEntry()].forEach(function (entry) {
+        if (!entry) return;
+        entry.gear.forEach(function (line) {
+          gearLines.push(entry.displayName + ": " + line);
+        });
+      });
+
+      addRow("Name", creation.name.trim() || "Unnamed cartographer");
+      addRow("Mutation", creation.mutation || "—");
+      if (!isJunker()) addRow("Origin", creation.origin || "—");
+      addRow("Reason", reason ? reason.name + " · +1 " + reason.attr : "—");
+      addRow("Archetype", archetype ? archetype.displayName : "—");
+      addRow("Attributes", ATTR_KEYS.map(function (key) {
+        return key + " " + finalAttrs[key];
+      }).join(" · ") + (reason ? " (Reason bonus included)" : ""));
+      addRow("Derived", "Fatigue " + (fatigue === null ? "—" : fatigue) +
+        " · Defense " + defense + " · Stress threshold " + stress);
+      addListRow("Combat training", combatLines);
+      addListRow("Skill ranks", skillLines);
+      addRow("Loadout", creationWeaponLimit());
+      addListRow("Weapons", weaponLines);
+      addRow("Body armor", armor
+        ? armor.label + (creation.headgear ? " · Headgear" : "")
+        : armorLabel(creation.armor) + (creation.headgear ? " · Headgear" : ""));
+      addListRow("Starting gear", gearLines);
+
+      container.appendChild(review);
+      renderAbilityEntries(container, "Abilities", creationAbilities(),
+        "No abilities selected yet.");
+
+      var createButton = make("button", "button button--large", "Create cartographer");
+      createButton.type = "button";
+      createButton.addEventListener("click", applyCreation);
+      container.appendChild(createButton);
+    }
+
+    function appendInventoryLine(line) {
+      var input = form.elements.inventory;
+      if (!input || !line || input.value.indexOf(line) !== -1) return;
+      input.value = input.value
+        ? input.value.replace(/\s+$/, "") + "\n" + line
+        : line;
+    }
+
+    function applyCreation() {
+      var problem = creationFirstProblem();
+      if (problem) {
+        goToStep(problem.step, true);
+        setCreationStatus(problem.message, "error");
+        return;
+      }
+      var hasSheet = false;
+      try {
+        hasSheet = !!window.localStorage.getItem(SHEET_KEY);
+      } catch (error) {
+        hasSheet = false;
+      }
+      if (hasSheet && !window.confirm(
+        "Create this cartographer? It will replace the sheet saved in this browser. " +
+        "Export the old sheet first if you want to keep it."
+      )) {
+        return;
+      }
+
+      form.reset();
+      autoText = {};
+      autoSkillDeltas = {};
+      abilityUses = {};
+      inventoryItems = [];
+      mags = {};
+      actionState = { major: 0, minor: 0 };
+
+      var finalAttrs = creationFinalAttributes();
+      var combat = RULES ? RULES.combatTrainingFor(creation) : null;
+      var armorOption = RULES ? RULES.normalizedArmor(creationSelection(), creation.armor) : null;
+      form.elements.name.value = creation.name;
+      mutationSelect.value = creation.mutation;
+      originSelect.value = isJunker() ? "" : creation.origin;
+      archetypeSelect.value = creation.archetype;
+      reasonSelect.value = creation.reason;
+      applyArchetype(creation.abilityChoices);
+      ATTR_KEYS.forEach(function (key) {
+        var input = form.elements["attr" + key];
+        if (input) input.value = String(finalAttrs[key]);
+      });
+      applyOrigin();
+      applyMutation();
+      SKILL_NAMES.forEach(function (skill) {
+        setSkillRank(skill, creation.skills[skill] || 0, false);
+      });
+      setCombatTraining(combat
+        ? unique((combat.chosen || []).concat(combat.skills || [], combat.granted || []))
+        : []);
+      applyWeapons(creation.weapons);
+      form.elements.armor.value = armorOption ? armorOption.value : normalizedArmor();
+      form.elements.armorBonus.value = String(
+        armorOption ? armorOption.bonusArmor || 0 : creation.armorBonus || 0
+      );
+      if (RULES) {
+        abilityRosterState.ids = RULES.abilitiesFor(creationSelection()).map(function (ability) {
+          return ability.id;
+        });
+        abilityRosterState.skillAbilities = {};
+        Object.keys(creation.skillAbilities).forEach(function (skill) {
+          abilityRosterState.skillAbilities[skill] = creation.skillAbilities[skill].slice();
+        });
+        abilityRosterState.abilityChoices = {};
+        Object.keys(creation.abilityChoices).forEach(function (abilityId) {
+          abilityRosterState.abilityChoices[abilityId] = creation.abilityChoices[abilityId];
+        });
+        renderAbilityRoster();
+        applySkillAbilitiesToSheet();
+      }
+      applyStartingMags(creation);
+      migrateLegacyInventory();
+      if (creation.headgear) {
+        appendInventoryLine("Headgear (+1 Armor; -1 WIT in social encounters)");
+        if (!inventoryItems.some(function (item) { return /^headgear\b/i.test(item.name); })) {
+          inventoryItems.push({ name: "Headgear (+1 Armor; -1 WIT in social encounters)", slots: 0 });
+        }
+      }
+      renderGear();
+      updateFatigue();
+      renderDerived();
+      updateArchetypeReference();
+      saveLocal();
+
+      var createdName = creation.name.trim() || "cartographer";
+      creation = creationDefaultState();
+      try {
+        window.localStorage.removeItem(CREATION_KEY);
+      } catch (error) {
+        /* Ignore storage failures. */
+      }
+      enterPlayMode();
+      resetHistory();
+      creationSummaryMeta.textContent = "Character created · open to build another";
+      setStatus("Created " + createdName + " from the step-by-step guide.", "ok");
+      form.scrollIntoView({ block: "start" });
+      window.setTimeout(function () {
+        if (form.elements.name) form.elements.name.focus({ preventScroll: true });
+      }, 50);
+    }
+
+    function creationStepProblem(index) {
+      switch (CREATION_STEPS[index].id) {
+        case "mutation":
+          return creation.mutation ? "" : "Choose a mutation before continuing.";
+        case "origin":
+          return isJunker() || creation.origin
+            ? ""
+            : "Choose an origin before continuing. A Junker skips this step.";
+        case "reason":
+          return creation.reason ? "" : "Choose a reason before continuing.";
+        case "archetype":
+          if (!creation.archetype) return "Choose an archetype before continuing.";
+          if (RULES) {
+            var archetypeChoices = RULES.abilityChoiceProblems(creation);
+            if (archetypeChoices.length) return archetypeChoices[0];
+          }
+          return "";
+        case "training":
+          if (RULES) {
+            var trainingChoices = RULES.trainingProblems(creation);
+            if (trainingChoices.length) return trainingChoices[0];
+          }
+          return creationSkillUsed() <= creationSkillBudget()
+            ? ""
+            : "You have spent more training ranks than your choices allow.";
+        case "attributes":
+          return creationAttributesValid()
+            ? ""
+            : "Assign exactly 10 points, with every attribute between 0 and 4.";
+        case "loadout":
+          return creationWeaponsValid() ? "" : creationWeaponsMessage();
+        case "review": {
+          var problem = creationFirstProblem();
+          return problem ? problem.message : "";
+        }
+        default:
+          return "";
+      }
+    }
+
+    function creationHasProgress() {
+      return creation.step > 0 ||
+        !!creation.name.trim() ||
+        !!creation.mutation ||
+        !!creation.origin ||
+        !!creation.reason ||
+        !!creation.archetype ||
+        creation.weapons.length > 0;
+    }
+
+    creationBack.addEventListener("click", function () {
+      if (creation.step > 0) goToStep(creation.step - 1, true);
+    });
+
+    creationNext.addEventListener("click", function () {
+      if (creation.step === CREATION_STEPS.length - 1) {
+        applyCreation();
+        return;
+      }
+      var message = creationStepProblem(creation.step);
+      if (message) {
+        setCreationStatus(message, "error");
+        return;
+      }
+      goToStep(creation.step + 1, true);
+    });
+
+    creationRestart.addEventListener("click", function () {
+      if (creationHasProgress() && !window.confirm(
+        "Start over? The sheet is not cleared until you press Create cartographer."
+      )) {
+        return;
+      }
+      creation = creationDefaultState();
+      try {
+        window.localStorage.removeItem(CREATION_KEY);
+      } catch (error) {
+        /* Ignore storage failures. */
+      }
+      renderCreationStep(true);
+    });
+
+    creationPanel.addEventListener("toggle", function () {
+      if (creationPanel.open) renderCreationStep(false);
+    });
+
+    [identitySection, statsWrap, skillsSection, abilityRosterSection, sideColumn,
+      gearSection, notesSection, referenceDetails]
+      .forEach(function (section) { form.appendChild(section); });
+
+    var hasCharacter = (!!stored || !!selected) && !creationDraft;
+    body.classList.toggle("has-character", hasCharacter);
+    body.classList.toggle("is-creating", !hasCharacter);
+    chapterEl.appendChild(creationPanel);
+    chapterEl.appendChild(form);
+    renderGear();
+    renderDerived();
+    renderCreationStep(false);
+    creationPanel.open = !hasCharacter;
+    creationBackToSheet.hidden = !savedSheetExists();
+    setEditing(!hasCharacter);
+    updatePlayHeader();
+    resetHistory();
+    if (hasCharacter) {
+      creationSummaryMeta.textContent = "Open to build another cartographer";
+    }
+
+    document.title = "Character sheet — Welcome to the Blackout";
+  }
+
+  /* ---------- Hex map ---------- */
+
+  var HEX_KEY = "blackout.hexmap.v1";
+  var HEX_TERRAIN = [
+    { id: "wilds", label: "Wilds", color: "#4a4438", ink: "#efe3c8" },
+    { id: "overgrown", label: "Overgrown", color: "#2f4936", ink: "#d9ebd9" },
+    { id: "water", label: "Water", color: "#24424b", ink: "#d3e8ef" },
+    { id: "hills", label: "Hills", color: "#5a4a35", ink: "#f1e3ca" },
+    { id: "ruins", label: "Ruins", color: "#3b3a40", ink: "#e4e0e8" },
+    { id: "road", label: "Road", color: "#6b5b43", ink: "#f7ecd6" },
+    { id: "safe", label: "Safe zone", color: "#7a5e20", ink: "#ffe8a8" },
+    { id: "lair", label: "Lair", color: "#5e2626", ink: "#ffd9d4" }
+  ];
+
+  function terrainById(id) {
+    return HEX_TERRAIN.find(function (terrain) { return terrain.id === id; }) || HEX_TERRAIN[0];
+  }
+
+  function hexPoints(cx, cy, size) {
+    var points = [];
+    for (var i = 0; i < 6; i += 1) {
+      var angle = Math.PI / 180 * (60 * i - 30);
+      points.push((cx + size * Math.cos(angle)).toFixed(2) + "," +
+        (cy + size * Math.sin(angle)).toFixed(2));
+    }
+    return points.join(" ");
+  }
+
+  function rollArrayTable(table) {
+    var spec = String((table.header && table.header[0]) || "d66").toLowerCase();
+    var total;
+    if (spec.indexOf("d66") !== -1) total = dice(1, 6) * 10 + dice(1, 6);
+    else {
+      var match = spec.match(/(\d+)d(\d+)/);
+      total = match ? dice(Number(match[1]), Number(match[2])) : dice(2, 6);
+    }
+    var row = (table.rows || []).find(function (candidate) {
+      var range = String(candidate[0]).match(/^(\d+)(?:-(\d+))?(\+)?$/);
+      if (!range) return false;
+      var low = Number(range[1]);
+      var high = range[2] ? Number(range[2]) : low;
+      return range[3] ? total >= low : total >= low && total <= high;
+    });
+    return { roll: total, row: row || null };
+  }
+
+  function initHexMap() {
+    chapterEl.appendChild(pageHeader(
+      "Zone mapper · interactive",
+      "Hex map of the Planefall",
+      "Each hex is roughly three miles and two hours of travel. Paint terrain, mark points of interest, and keep the map in your browser."
+    ));
+
+    var body = make("div", "hex-layout");
+    var mapPanel = make("div", "hex-panel");
+    var aside = make("aside", "hex-aside");
+
+    var toolbar = make("div", "hex-toolbar");
+    var palette = make("div", "chips hex-palette");
+    HEX_TERRAIN.forEach(function (terrain, index) {
+      var button = make("button", "terrain-chip" + (index === 0 ? " is-active" : ""));
+      button.type = "button";
+      button.dataset.terrain = terrain.id;
+      var swatch = make("span", "terrain-chip__swatch");
+      swatch.style.background = terrain.color;
+      button.appendChild(swatch);
+      button.appendChild(make("span", "", terrain.label));
+      palette.appendChild(button);
+    });
+    toolbar.appendChild(palette);
+
+    var modeLabel = make("label", "field field--inline");
+    modeLabel.appendChild(make("span", "field__label", "Click action"));
+    var modeSelect = make("select", "input");
+    var paintOption = make("option", "", "Paint terrain");
+    paintOption.value = "paint";
+    var labelOption = make("option", "", "Set label");
+    labelOption.value = "label";
+    var eraseOption = make("option", "", "Erase to wilds");
+    eraseOption.value = "erase";
+    modeSelect.appendChild(paintOption);
+    modeSelect.appendChild(labelOption);
+    modeSelect.appendChild(eraseOption);
+    modeLabel.appendChild(modeSelect);
+    toolbar.appendChild(modeLabel);
+    mapPanel.appendChild(toolbar);
+
+    var canvas = make("div", "hex-canvas");
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "hex-svg");
+    svg.setAttribute("role", "group");
+    svg.setAttribute("aria-label", "Editable hex map");
+    canvas.appendChild(svg);
+    mapPanel.appendChild(canvas);
+
+    var status = make("p", "save-status");
+    status.setAttribute("aria-live", "polite");
+    status.textContent = "Drag to paint, double-click to label. Roll a zone when the crew enters unexplored ground.";
+    mapPanel.appendChild(status);
+
+    var hover = make("p", "hex-hover");
+    hover.setAttribute("aria-live", "polite");
+    hover.textContent = "Wilds";
+    mapPanel.appendChild(hover);
+
+    var actions = make("div", "sheet-actions");
+    var rollButton = make("button", "button", "Roll a zone");
+    rollButton.type = "button";
+    var undoButton = make("button", "button button--ghost", "Undo");
+    undoButton.type = "button";
+    var randomButton = make("button", "button button--ghost", "Randomize map");
+    randomButton.type = "button";
+    var exportButton = make("button", "button button--ghost", "Export map JSON");
+    exportButton.type = "button";
+    var importLabel = make("label", "button button--ghost", "Import map");
+    var importInput = sheetInput("hex-import", "file");
+    importInput.accept = "application/json,.json";
+    importInput.hidden = true;
+    importLabel.appendChild(importInput);
+    var clearButton = make("button", "button button--danger", "Clear labels");
+    clearButton.type = "button";
+    [rollButton, undoButton, randomButton, exportButton, importLabel, clearButton].forEach(function (button) {
+      actions.appendChild(button);
+    });
+    mapPanel.appendChild(actions);
+    body.appendChild(mapPanel);
+
+
+    var COLS = 12;
+    var ROWS = 9;
+    var SIZE = 30;
+    var MARGIN = 6;
+    var state = {
+      terrain: new Array(COLS * ROWS).fill("wilds"),
+      labels: {}
+    };
+    var history = [];
+    var activeTerrain = "wilds";
+
+    function loadState(data) {
+      if (!data || !Array.isArray(data.terrain) || data.terrain.length !== COLS * ROWS) return false;
+      state.terrain = data.terrain.map(function (id) { return terrainById(id).id; });
+      state.labels = data.labels && typeof data.labels === "object" ? data.labels : {};
+      return true;
+    }
+
+    try {
+      loadState(JSON.parse(window.localStorage.getItem(HEX_KEY) || "null"));
+    } catch (error) {
+      /* keep blank map */
+    }
+
+    function saveState(message) {
+      try {
+        window.localStorage.setItem(HEX_KEY, JSON.stringify(state));
+        status.textContent = message || "Map saved in this browser.";
+        status.dataset.kind = "ok";
+      } catch (error) {
+        status.textContent = "Could not save the map: " + error.message;
+        status.dataset.kind = "error";
+      }
+    }
+
+    function snapshot() {
+      return { terrain: state.terrain.slice(), labels: Object.assign({}, state.labels) };
+    }
+
+    function pushHistory() {
+      history.push(snapshot());
+      if (history.length > 50) history.shift();
+    }
+
+    function updateHover(index) {
+      var terrain = terrainById(state.terrain[index]);
+      hover.textContent = "Hex " + (index % COLS + 1) + "." + (Math.floor(index / COLS) + 1) +
+        " — " + terrain.label + (state.labels[index] ? " · " + state.labels[index] : "");
+    }
+
+    function renderMap() {
+      svg.replaceChildren();
+      svg.setAttribute("viewBox",
+        "0 0 " + (Math.sqrt(3) * SIZE * (COLS + 0.5) + MARGIN * 2) +
+        " " + (1.5 * SIZE * (ROWS - 1) + SIZE * 2 + MARGIN * 2));
+      for (var row = 0; row < ROWS; row += 1) {
+        for (var col = 0; col < COLS; col += 1) {
+          var index = row * COLS + col;
+          var terrain = terrainById(state.terrain[index]);
+          var cx = MARGIN + Math.sqrt(3) * SIZE * (col + 0.5 + 0.5 * (row % 2));
+          var cy = MARGIN + SIZE + 1.5 * SIZE * row;
+          var group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+          group.setAttribute("class", "hex-cell");
+          group.setAttribute("data-index", String(index));
+          group.setAttribute("tabindex", "0");
+          group.setAttribute("role", "button");
+          group.setAttribute("aria-label",
+            "Hex " + (col + 1) + "," + (row + 1) + ": " + terrain.label +
+            (state.labels[index] ? ", " + state.labels[index] : ""));
+
+          var polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+          polygon.setAttribute("points", hexPoints(cx, cy, SIZE - 1));
+          polygon.setAttribute("fill", terrain.color);
+          polygon.setAttribute("stroke", "#14110d");
+          polygon.setAttribute("stroke-width", "1.5");
+          group.appendChild(polygon);
+
+          var label = state.labels[index] || terrain.label;
+          var text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          text.setAttribute("x", cx);
+          text.setAttribute("y", cy + 4);
+          text.setAttribute("text-anchor", "middle");
+          text.setAttribute("fill", terrain.ink);
+          text.setAttribute("class", "hex-cell__label");
+          text.textContent = label.length > 14 ? label.slice(0, 13) + "…" : label;
+          group.appendChild(text);
+
+          var coordinate = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          coordinate.setAttribute("x", cx);
+          coordinate.setAttribute("y", cy + 15);
+          coordinate.setAttribute("text-anchor", "middle");
+          coordinate.setAttribute("class", "hex-cell__coord");
+          coordinate.textContent = col + 1 + "." + (row + 1);
+          group.appendChild(coordinate);
+
+          svg.appendChild(group);
+        }
+      }
+    }
+
+    function paint(index) {
+      var mode = modeSelect.value;
+      if (mode === "label") {
+        var current = state.labels[index] || "";
+        var next = window.prompt("Label for this hex (leave blank to clear):", current);
+        if (next === null) return;
+        pushHistory();
+        if (next.trim()) state.labels[index] = next.trim();
+        else delete state.labels[index];
+      } else if (mode === "erase") {
+        if (state.terrain[index] === "wilds" && !state.labels[index]) return;
+        pushHistory();
+        state.terrain[index] = "wilds";
+        delete state.labels[index];
+      } else {
+        if (state.terrain[index] === activeTerrain) return;
+        pushHistory();
+        state.terrain[index] = activeTerrain;
+      }
+      renderMap();
+      updateHover(index);
+      saveState();
+    }
+
+    var painting = false;
+    svg.addEventListener("pointerdown", function (event) {
+      var cell = event.target.closest(".hex-cell");
+      if (!cell) return;
+      var index = Number(cell.dataset.index);
+      if (modeSelect.value === "label") {
+        paint(index);
+        return;
+      }
+      painting = true;
+      try { svg.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+      paint(index);
+    });
+    svg.addEventListener("pointermove", function (event) {
+      var cell = event.target.closest(".hex-cell");
+      if (!cell) return;
+      var index = Number(cell.dataset.index);
+      updateHover(index);
+      if (painting && modeSelect.value !== "label") paint(index);
+    });
+    svg.addEventListener("pointerup", function () { painting = false; });
+    svg.addEventListener("pointercancel", function () { painting = false; });
+
+    svg.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      var cell = event.target.closest(".hex-cell");
+      if (!cell) return;
+      event.preventDefault();
+      paint(Number(cell.dataset.index));
+    });
+
+    palette.addEventListener("click", function (event) {
+      var button = event.target.closest(".terrain-chip");
+      if (!button) return;
+      activeTerrain = button.dataset.terrain;
+      palette.querySelectorAll(".terrain-chip").forEach(function (chip) {
+        chip.classList.toggle("is-active", chip === button);
+      });
+      modeSelect.value = "paint";
+    });
+
+    undoButton.addEventListener("click", function () {
+      if (!history.length) {
+        status.textContent = "Nothing to undo.";
+        status.dataset.kind = "";
+        return;
+      }
+      var previous = history.pop();
+      state.terrain = previous.terrain;
+      state.labels = previous.labels;
+      renderMap();
+      saveState("Undid the last change.");
+    });
+
+    randomButton.addEventListener("click", function () {
+      pushHistory();
+      var ids = HEX_TERRAIN.map(function (terrain) { return terrain.id; });
+      state.terrain = state.terrain.map(function () {
+        return ids[Math.floor(Math.random() * ids.length)];
+      });
+      state.labels = {};
+      renderMap();
+      saveState("Randomized the map.");
+    });
+
+    rollButton.addEventListener("click", function () {
+      var result = rollArrayTable(BOOK.dm.zoneTable);
+      if (!result.row) {
+        status.textContent = "Rolled " + result.roll + ", but no zone matched.";
+        return;
+      }
+      status.textContent = "Zone roll " + result.roll + ": " + result.row[1];
+      status.dataset.kind = "ok";
+    });
+
+    exportButton.addEventListener("click", function () {
+      var blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var anchor = make("a");
+      anchor.href = url;
+      anchor.download = "blackout-hex-map.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      saveState("Exported blackout-hex-map.json.");
+    });
+
+    importInput.addEventListener("change", function () {
+      var file = importInput.files && importInput.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.addEventListener("load", function () {
+        try {
+          if (!loadState(JSON.parse(reader.result))) {
+            throw new Error("Expected terrain for all " + COLS * ROWS + " hexes.");
+          }
+          renderMap();
+          saveState("Imported " + file.name + ".");
+        } catch (error) {
+          status.textContent = "Import failed: " + error.message;
+          status.dataset.kind = "error";
+        }
+      });
+      reader.readAsText(file);
+      importInput.value = "";
+    });
+
+    clearButton.addEventListener("click", function () {
+      if (!window.confirm("Clear every label and return all hexes to wilds?")) return;
+      pushHistory();
+      state.terrain = new Array(COLS * ROWS).fill("wilds");
+      state.labels = {};
+      renderMap();
+      saveState("Cleared the map.");
+    });
+
+    var terrainLegend = make("section", "side-panel hex-legend");
+    terrainLegend.appendChild(make("h2", "", "Terrain"));
+    var terrainList = make("ul", "hex-legend__list");
+    HEX_TERRAIN.forEach(function (terrain) {
+      var item = make("li");
+      var swatch = make("span", "hex-legend__swatch");
+      swatch.style.background = terrain.color;
+      item.appendChild(swatch);
+      item.appendChild(make("span", "", terrain.label));
+      terrainList.appendChild(item);
+    });
+    terrainLegend.appendChild(terrainList);
+    aside.appendChild(terrainLegend);
+
+    var legend = make("section", "side-panel");
+    legend.appendChild(make("h2", "", "Zone procedure"));
+    legend.appendChild(make("p", "", "Roll a zone type when the crew enters unexplored ground. One hex is about three miles and two hours; explored hexes take one hour, roads halve that again."));
+    legend.appendChild(el("a", "button button--ghost", "Travel rules",
+      chapterHref("travel-and-cycles")));
+    aside.appendChild(legend);
+
+    var reference = figure("planefall-map.png", "book-figure--map");
+    if (reference) {
+      var referenceDetails = make("details", "source-details");
+      referenceDetails.appendChild(make("summary", "", "Reference: Planefall map"));
+      referenceDetails.appendChild(reference);
+      aside.appendChild(referenceDetails);
+    }
+    var paper = figure("hex-paper.png", "book-figure--sheet");
+    if (paper) {
+      var paperDetails = make("details", "source-details");
+      paperDetails.appendChild(make("summary", "", "Blank hex paper"));
+      paperDetails.appendChild(paper);
+      aside.appendChild(paperDetails);
+    }
+    body.appendChild(aside);
+    chapterEl.appendChild(body);
+
+    renderMap();
+    document.title = "Hex map — Welcome to the Blackout";
+  }
+
+  /* ---------- DM screen ---------- */
+
+  function dmQuickRef(title, summary, paragraphs) {
+    var item = make("article", "dm-quick-ref");
+    item.tabIndex = 0;
+    var head = make("div", "dm-quick-ref__head");
+    head.appendChild(make("h3", "", title));
+    head.appendChild(make("span", "dm-quick-ref__hint", "Hover for full rules"));
+    item.appendChild(head);
+    item.appendChild(make("p", "dm-quick-ref__summary", summary));
+    var full = make("div", "dm-quick-ref__full");
+    (paragraphs || []).forEach(function (text) {
+      if (text) full.appendChild(make("p", "", text));
+    });
+    item.appendChild(full);
+
+    function toggle() {
+      var open = !item.classList.contains("is-open");
+      item.classList.toggle("is-open", open);
+    }
+    item.addEventListener("click", function (event) {
+      if (event.target.closest && event.target.closest("a")) return;
+      if (full.contains(event.target)) return;
+      toggle();
+    });
+    item.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggle();
+      }
+    });
+    return item;
+  }
+
+  function dmQuickRulesPanel() {
+    var panel = make("section", "dm-panel dm-panel--quick");
+    panel.id = "dm-quick-rules";
+    var head = make("div", "dm-panel__head");
+    head.appendChild(make("h2", "", "Table quick rules"));
+    head.appendChild(make("span", "chip", "rolls · combat · recovery"));
+    panel.appendChild(head);
+    var grid = make("div", "dm-quick-grid");
+    [
+      ["Checks", "Roll a d6 pool equal to the relevant Attribute. 4–5 = success; 6 = crit. Difficulty removes a d6; Ease adds one.",
+       "The Attribute is the pool; modifiers change the number of dice. A 6 is a critical success. Use the same pool for skills when the GM calls for an Attribute check.", "attributes-and-defenses"],
+      ["Attacks", "Melee uses MEL; ranged uses BLS. Successes are Hits. Damage = per-hit × maximum Hits. Ranged attacks count against Limit.",
+       "Roll the Attribute pool. Each 4–6 is a Hit, but the weapon’s max Hits caps how many apply. Apply weapon tags before damage. A ranged weapon that has attacked Limit times must be reloaded.", "attacking-and-defending"],
+      ["Carto defense", "Roll AGL + Armor; successes reduce an enemy attack. Heavy armor drops AGL; Medium is −1 AGL; ranged is −2 AGL.",
+       "Enemies do not roll attacks. The carto rolls Defense: AGL + Armor. Heavy body armor prevents adding AGL; Medium subtracts 1 AGL; ranged attacks subtract 2 AGL. Rend reduces Armor dice, never below 1.", "attacking-and-defending"],
+      ["Stress & rest", "Stress threshold = WIT + SOL. At threshold: Broken. Rest: 1 Ration, 3+BOD Fatigue/hour, −1 Stress/hour. Downtime resets.",
+       "Broken cartos have Difficulty on all rolls. A Rest consumes 1 Ration; each hour restores 3 + BOD Fatigue and removes 1 Stress. A full cycle of Safe Zone Downtime restores maximum Fatigue, clears Stress, and removes Broken. Downtime also removes one exhaustion stage.", "stress"],
+      ["Renown", "1 per newly explored Zone; 1 per Safe Zone amenity, upgrade, or objective. Bypassed enemy = set Renown; defeated = ×2. Spend on Traits during Safe Zone Downtime.",
+       "Renown from enemies and objectives is split among the crew. Each enemy defeated awards twice its set Renown; an enemy bypassed awards its set value. Outnumbered crews gain bonus Renown. Traits cost Renown and only one Trait can be unlocked per Downtime.", "renown-and-traits"],
+      ["Mags & fire", "Ranged weapon: Limit attack actions per Mag. Reload consumes a Mag. Half or more 1s on the attack roll = misfire; take Misfire Fix.",
+       "Only one shot is counted per attack roll regardless of dice rolled. Reloading an unemptied Mag wastes the remaining ammunition. A misfire prevents use until the Misfire Fix Action is taken. Archery uses arrows/quivers instead of Mags.", "major-and-minor-actions"],
+      ["Cover", "Half-obscured: +1 Defense and one automatic AGL success. Obscured: +2 Armor and two automatic AGL successes. Not cumulative.",
+       "Take Cover makes a carto half-obscured until the start of their next turn; if already half-obscured, they become obscured. Fully obscured creatures cannot be targeted. Cover is not cumulative with itself.", "conditions"],
+      ["Travel", "Unexplored Zone: 2 hours. Explored Zone: 1 hour; roads halve that. Eight hours — roughly four explored Zones — is one cycle.",
+       "Seriously Difficult Terrain adds 1 hour. Zones are roughly three miles across. Resting for more than four hours in one Zone can attract unwanted attention; a cycle is the standard recovery/travel rhythm.", "travel-and-cycles"]
+    ].forEach(function (entry) {
+      var card = make("article", "dm-quick-card");
+      card.title = entry[2];
+      card.appendChild(make("h3", "", entry[0]));
+      card.appendChild(make("p", "dm-quick-card__summary", entry[1]));
+      card.appendChild(el("a", "dm-quick-card__link", "Rules", chapterHref(entry[3])));
+      grid.appendChild(card);
+    });
+    panel.appendChild(grid);
+    return panel;
+  }
+
+  function dmTagPanel() {
+    var panel = make("section", "dm-panel dm-panel--tags");
+    panel.id = "dm-weapon-tags";
+    var head = make("div", "dm-panel__head");
+    head.appendChild(make("h2", "", "Weapon & armor tags"));
+    head.appendChild(make("span", "chip", "tap to expand"));
+    panel.appendChild(head);
+    if (!RULES || !RULES.weaponTagDefinitions) {
+      panel.appendChild(make("p", "section-note", "Tag definitions are unavailable."));
+      return panel;
+    }
+    var list = make("div", "dm-tag-list");
+    Object.keys(RULES.weaponTagDefinitions).sort().forEach(function (key) {
+      var details = make("details", "dm-tag");
+      details.appendChild(make("summary", "", key));
+      details.appendChild(make("p", "", RULES.weaponTagDefinitions[key]));
+      list.appendChild(details);
+    });
+    panel.appendChild(list);
+    return panel;
+  }
+
+  function initDmScreen() {
+    var dm = BOOK.dm;
+    body.classList.add("dm-dashboard");
+    var header = pageHeader(
+      "Run the table · printable",
+      "DM screen",
+      "Conditions, actions, encounters, exhaustion, travel, all roll tables, and session notes — the rules and rolls that come up every session."
+    );
+    chapterEl.appendChild(header);
+
+    var dmToolbar = make("div", "dm-toolbar");
+    var dmToolbarTitle = make("div", "dm-toolbar__title");
+    dmToolbarTitle.appendChild(make("span", "dm-toolbar__kicker", "At the table"));
+    dmToolbarTitle.appendChild(make("strong", "dm-toolbar__name", "DM screen"));
+    dmToolbar.appendChild(dmToolbarTitle);
+
+    var printButton = make("button", "button button--ghost", "Print screen");
+    printButton.type = "button";
+    printButton.addEventListener("click", function () { window.print(); });
+    var saveButton = make("button", "button", "Save JSON");
+    saveButton.type = "button";
+    var importLabel = make("label", "button button--ghost", "Load JSON");
+    var importInput = make("input");
+    importInput.type = "file";
+    importInput.accept = "application/json,.json";
+    importInput.hidden = true;
+    importInput.setAttribute("aria-label", "Load DM screen JSON");
+    importLabel.appendChild(importInput);
+    var status = make("p", "save-status dm-save-status");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.textContent = "Autosaves locally. Save JSON to export, or Load JSON to import.";
+
+    var lanPanel = make("div", "dm-lan");
+    var lanLabel = make("span", "dm-lan__label", "LAN");
+    var lanUrl = make("span", "dm-lan__url");
+    var copyLan = make("button", "button button--tiny button--ghost", "Copy");
+    copyLan.type = "button";
+    var lanHost = window.location.hostname;
+    var localOnly = lanHost === "localhost" || lanHost === "127.0.0.1" || lanHost === "::1";
+    if (window.location.protocol === "file:" || localOnly) {
+      lanUrl.textContent = "use serve-lan.py";
+      lanUrl.title = "Start the LAN server with python3 serve-lan.py, then open the printed Wi-Fi URL on another device.";
+      copyLan.hidden = true;
+    } else {
+      lanUrl.textContent = window.location.host;
+      lanUrl.title = window.location.origin + "/dm-screen.html";
+    }
+    copyLan.addEventListener("click", function () {
+      var address = window.location.origin + "/dm-screen.html";
+      function copied() {
+        setStatus("LAN link copied: " + address, "ok");
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(address).then(copied).catch(function () {});
+      } else {
+        var helper = make("textarea");
+        helper.value = address;
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        try {
+          document.execCommand("copy");
+          copied();
+        } catch (error) {
+          setStatus("Copy failed. Open " + address, "error");
+        }
+        helper.remove();
+      }
+    });
+    lanPanel.appendChild(lanLabel);
+    lanPanel.appendChild(lanUrl);
+    lanPanel.appendChild(copyLan);
+
+    var actions = make("div", "dm-actions");
+    actions.appendChild(saveButton);
+    actions.appendChild(importLabel);
+    actions.appendChild(printButton);
+    actions.appendChild(lanPanel);
+    actions.appendChild(status);
+    dmToolbar.appendChild(actions);
+    chapterEl.appendChild(dmToolbar);
+
+    var index = make("nav", "dm-index");
+    [["quick-rules", "Quick rules"], ["conditions", "Conditions"], ["actions", "Actions"],
+     ["encounters", "Encounters"], ["all-tables", "All tables"], ["travel", "Travel"],
+     ["exhaustion", "Exhaustion"], ["weapon-tags", "Tags"], ["notes", "Notes"]].forEach(function (pair) {
+      var anchor = make("a", "chip", pair[1]);
+      anchor.href = "#dm-" + pair[0];
+      index.appendChild(anchor);
+    });
+    chapterEl.appendChild(index);
+
+    var dashboard = make("div", "dm-dashboard-grid");
+
+    var conditions = make("section", "dm-panel");
+    conditions.id = "dm-conditions";
+    conditions.appendChild(make("h2", "", "Conditions"));
+    var conditionControls = make("div", "dm-controls");
+    var expandConditions = make("button", "button button--tiny", "Expand all");
+    expandConditions.type = "button";
+    var collapseConditions = make("button", "button button--tiny", "Collapse all");
+    collapseConditions.type = "button";
+    conditionControls.appendChild(expandConditions);
+    conditionControls.appendChild(collapseConditions);
+    conditions.appendChild(conditionControls);
+    var conditionList = make("div", "condition-list");
+    dm.conditions.forEach(function (condition) {
+      var details = make("details", "condition");
+      details.appendChild(make("summary", "", condition.name));
+      details.appendChild(make("p", "", condition.text));
+      conditionList.appendChild(details);
+    });
+    conditions.appendChild(conditionList);
+    dashboard.appendChild(conditions);
+
+    expandConditions.addEventListener("click", function () {
+      conditionList.querySelectorAll(".condition").forEach(function (details) { details.open = true; });
+    });
+    collapseConditions.addEventListener("click", function () {
+      conditionList.querySelectorAll(".condition").forEach(function (details) { details.open = false; });
+    });
+
+    var actionsPanel = make("section", "dm-panel");
+    actionsPanel.id = "dm-actions";
+    actionsPanel.appendChild(make("h2", "", "Actions"));
+    var actionControls = make("div", "dm-controls");
+    var expandActions = make("button", "button button--tiny", "Expand all");
+    expandActions.type = "button";
+    var collapseActions = make("button", "button button--tiny", "Collapse all");
+    collapseActions.type = "button";
+    actionControls.appendChild(expandActions);
+    actionControls.appendChild(collapseActions);
+    actionsPanel.appendChild(actionControls);
+    var categories = {};
+    dm.actions.forEach(function (action) {
+      categories[action.category] = categories[action.category] || [];
+      categories[action.category].push(action);
+    });
+    Object.keys(categories).forEach(function (category) {
+      var group = make("div", "action-group");
+      group.appendChild(make("h3", "", category));
+      categories[category].forEach(function (action) {
+        var details = make("details", "condition");
+        details.appendChild(make("summary", "", action.name));
+        details.appendChild(make("p", "", action.text));
+        group.appendChild(details);
+      });
+      actionsPanel.appendChild(group);
+    });
+    dashboard.appendChild(actionsPanel);
+
+    expandActions.addEventListener("click", function () {
+      actionsPanel.querySelectorAll(".condition").forEach(function (details) { details.open = true; });
+    });
+    collapseActions.addEventListener("click", function () {
+      actionsPanel.querySelectorAll(".condition").forEach(function (details) { details.open = false; });
+    });
+
+    var encounter = createEncounterTools(dashboard, { onChange: scheduleSave });
+
+    var exhaustion = make("section", "dm-panel");
+    exhaustion.id = "dm-exhaustion";
+    exhaustion.appendChild(make("h2", "", "Exhaustion"));
+    var exhaustList = make("ol", "exhaustion-list");
+    dm.exhaustion.forEach(function (stage) {
+      var item = make("li");
+      item.appendChild(make("strong", "", "Stage " + stage.stage + ": "));
+      item.appendChild(document.createTextNode(stage.text));
+      exhaustList.appendChild(item);
+    });
+    exhaustion.appendChild(exhaustList);
+    dashboard.appendChild(exhaustion);
+
+    var travelPanel = make("section", "dm-panel dm-panel--travel");
+    travelPanel.id = "dm-travel";
+    travelPanel.appendChild(make("h2", "", "Travel quick reference"));
+    travelPanel.appendChild(make("p", "section-note",
+      "Hover or focus a topic for the full rules."));
+    [
+      ["Distance",
+       "Melee, close, far, v far, distant. A Move Action shifts one range; Difficult Terrain makes it a Major Action. Most fights start at far range.",
+       dm.distance],
+      ["Light",
+       "Dim light: far-range interactions have Difficulty and v-far creatures are blind. Bright light: creatures in melee are blind and ranged attacks at close have Difficulty.",
+       dm.light],
+      ["Travel & cycles",
+       "Unexplored Zone: 2 hours. Explored Zone: 1 hour; roads halve that. Seriously Difficult Terrain adds 1 hour. Eight hours — about four explored Zones — is one cycle.",
+       dm.travel],
+      ["Rests",
+       "A Rest consumes 1 Ration. Each hour, a damaged character regains 3 + BOD Fatigue and loses 1 Stress. Full recovery requires a Safe Zone Downtime of one cycle.",
+       dm.rest]
+    ].forEach(function (entry) {
+      travelPanel.appendChild(dmQuickRef(entry[0], entry[1], entry[2]));
+    });
+    dashboard.appendChild(travelPanel);
+
+    var notesPanel = make("section", "dm-panel dm-panel--notes");
+    notesPanel.id = "dm-notes";
+    var notesHead = make("div", "dm-panel__head");
+    notesHead.appendChild(make("h2", "", "Session notes"));
+    notesHead.appendChild(make("span", "chip", "included in JSON"));
+    notesPanel.appendChild(notesHead);
+    var notesField = make("textarea", "input dm-notes-field");
+    notesField.rows = 10;
+    notesField.placeholder = "Debts, promises, NPC names, clues, and what the crew broke this session…";
+    notesField.setAttribute("aria-label", "Session notes");
+    notesPanel.appendChild(notesField);
+    dashboard.appendChild(notesPanel);
+    dashboard.appendChild(dmQuickRulesPanel());
+    dashboard.appendChild(dmTagPanel());
+    chapterEl.appendChild(dashboard);
+
+    function collectDm() {
+      return {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        notes: notesField.value,
+        encounter: encounter.getState()
+      };
+    }
+
+    function applyDm(data) {
+      if (!data || typeof data !== "object") return false;
+      var hasNotes = typeof data.notes === "string";
+      var hasEncounter = data.encounter && typeof data.encounter === "object";
+      if (!hasNotes && !hasEncounter) return false;
+      notesField.value = hasNotes ? data.notes : "";
+      if (hasEncounter) encounter.setState(data.encounter);
+      return true;
+    }
+
+    function setStatus(message, kind) {
+      status.textContent = message;
+      status.dataset.kind = kind || "";
+    }
+
+    var saveTimer = null;
+    function scheduleSave() {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(saveLocal, 500);
+    }
+
+    function saveLocal() {
+      window.clearTimeout(saveTimer);
+      try {
+        window.localStorage.setItem(DM_KEY, JSON.stringify(collectDm()));
+        setStatus("Saved locally at " + new Date().toLocaleTimeString() + ".", "ok");
+      } catch (error) {
+        setStatus("Could not save locally: " + error.message, "error");
+      }
+    }
+
+    notesField.addEventListener("input", scheduleSave);
+    window.addEventListener("beforeunload", saveLocal);
+
+    saveButton.addEventListener("click", function () {
+      saveLocal();
+      var data = collectDm();
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var anchor = make("a");
+      anchor.href = url;
+      anchor.download = "blackout-dm-screen-" + data.savedAt.slice(0, 10) + ".json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setStatus("Saved " + anchor.download + ".", "ok");
+    });
+
+    importInput.addEventListener("change", function () {
+      var file = importInput.files && importInput.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.addEventListener("load", function () {
+        try {
+          var data = JSON.parse(reader.result);
+          if (!applyDm(data)) throw new Error("The file did not contain DM screen data.");
+          saveLocal();
+          setStatus("Loaded " + file.name + ".", "ok");
+        } catch (error) {
+          setStatus("Load failed: " + error.message, "error");
+        }
+      });
+      reader.readAsText(file);
+      importInput.value = "";
+    });
+
+    var stored = null;
+    try {
+      stored = JSON.parse(window.localStorage.getItem(DM_KEY) || "null");
+    } catch (error) {
+      stored = null;
+    }
+    if (stored && applyDm(stored)) {
+      setStatus("Loaded your local DM screen.", "ok");
+    }
+
+    document.title = "DM screen — Welcome to the Blackout";
+  }
+
+  /* ---------- Encounter tools ---------- */
+
+  function rollEncounterRow(table) {
+    var spec = String((table.header && table.header[0]) || "d666").toLowerCase();
+    var total;
+    var display;
+    if (spec.indexOf("d666") !== -1) {
+      var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
+      total = digits[0] * 100 + digits[1] * 10 + digits[2];
+      display = "d666: " + digits.join(" · ") + " → " + total;
+    } else {
+      var match = spec.match(/(\d+)d(\d+)/);
+      var count = match ? Number(match[1]) : 2;
+      var sides = match ? Number(match[2]) : 6;
+      total = dice(count, sides);
+      display = count + "d" + sides + ": " + total;
+    }
+    var row = table.rows.find(function (candidate) {
+      var range = String(candidate.roll).match(/^(\d+)(?:-(\d+))?(\+)?$/);
+      if (!range) return false;
+      var low = Number(range[1]);
+      var high = range[2] ? Number(range[2]) : low;
+      return range[3] ? total >= low : total >= low && total <= high;
+    });
+    return { total: total, display: display, row: row || null };
+  }
+
+  function createEncounterTools(host, options) {
+    options = options || {};
+    var tables = BOOK.encounters.tables || [];
+    var requested = options.table || new URLSearchParams(window.location.search).get("table");
+    var table = tables.find(function (candidate) { return candidate.label === requested; }) || tables[0];
+    var state = { table: table ? table.label : "", history: [], allTable: "" };
+    var notify = typeof options.onChange === "function" ? options.onChange : function () {};
+    var allSelect = null;
+
+    var panel = make("section", "dm-panel dm-panel--encounters");
+    panel.id = "dm-encounters";
+    var panelHead = make("div", "dm-panel__head");
+    panelHead.appendChild(make("h2", "", "Encounters"));
+    panelHead.appendChild(make("span", "chip", "d666 tables"));
+    panel.appendChild(panelHead);
+
+    if (!table) {
+      panel.appendChild(make("p", "empty-state", "No encounter tables are available."));
+      host.appendChild(panel);
+      return {
+        panel: panel,
+        getState: function () { return { table: "", allTable: "", history: [] }; },
+        setState: function () {}
+      };
+    }
+
+    var control = make("div", "generator-controls generator-controls--dm");
+    var selectLabel = make("label", "field");
+    selectLabel.appendChild(make("span", "field__label", "Encounter table"));
+    var select = make("select", "input");
+    tables.forEach(function (candidate) {
+      var option = make("option", "", candidate.label);
+      option.value = candidate.label;
+      select.appendChild(option);
+    });
+    select.value = table.label;
+    selectLabel.appendChild(select);
+    control.appendChild(selectLabel);
+
+    var rollButton = make("button", "button", "Roll encounter");
+    rollButton.type = "button";
+    control.appendChild(rollButton);
+
+    var extras = make("div", "generator-extras");
+    var weatherButton = make("button", "button button--ghost button--tiny", "Roll weather");
+    weatherButton.type = "button";
+    var zoneButton = make("button", "button button--ghost button--tiny", "Roll zone");
+    zoneButton.type = "button";
+    extras.appendChild(weatherButton);
+    extras.appendChild(zoneButton);
+    control.appendChild(extras);
+    panel.appendChild(control);
+
+    var result = make("section", "roll-result");
+    result.hidden = true;
+    result.setAttribute("aria-live", "polite");
+    panel.appendChild(result);
+
+    var historyPanel = make("section", "generator-history");
+    historyPanel.appendChild(make("h3", "", "Recent rolls"));
+    var empty = make("p", "empty-state", "Nothing rolled yet.");
+    var history = make("ol", "roll-history");
+    historyPanel.appendChild(empty);
+    historyPanel.appendChild(history);
+    panel.appendChild(historyPanel);
+
+    var tableDetails = make("details", "source-details table-details");
+    panel.appendChild(tableDetails);
+    host.appendChild(panel);
+
+    var allTables = BOOK.rollTables || [];
+    var allPanel = null;
+    var allDetails = null;
+    var allResult = null;
+    if (allTables.length) {
+      allPanel = make("section", "dm-panel generator-all-tables");
+      allPanel.id = "dm-all-tables";
+      var allHead = make("div", "dm-panel__head");
+      allHead.appendChild(make("h2", "", "All roll tables"));
+      allHead.appendChild(make("span", "chip", "weather · zones · loot"));
+      allPanel.appendChild(allHead);
+      allPanel.appendChild(make("p", "section-note",
+        "Every other die table: weather, zones, loot, roaming encounters, gangers, safe zones, rare weapons, and points of interest."));
+
+      var allControls = make("div", "generator-controls generator-controls--compact generator-controls--dm");
+      var allLabel = make("label", "field");
+      allLabel.appendChild(make("span", "field__label", "Roll table"));
+      allSelect = make("select", "input");
+      allTables.forEach(function (candidate, index) {
+        var option = make("option", "", candidate.label + " · " + candidate.die);
+        option.value = String(index);
+        allSelect.appendChild(option);
+      });
+      allLabel.appendChild(allSelect);
+      allControls.appendChild(allLabel);
+      var allRollButton = make("button", "button", "Roll table");
+      allRollButton.type = "button";
+      allControls.appendChild(allRollButton);
+      allPanel.appendChild(allControls);
+
+      allResult = make("section", "roll-result");
+      allResult.hidden = true;
+      allResult.setAttribute("aria-live", "polite");
+      allPanel.appendChild(allResult);
+
+      allDetails = make("details", "source-details table-details");
+      allPanel.appendChild(allDetails);
+
+      var neverChapter = (BOOK.chapters || []).find(function (chapter) {
+        return chapter.id === "never-tell-me-the-odds";
+      });
+      var neverTable = neverChapter && neverChapter.blocks.find(function (block) {
+        return block.type === "table";
+      });
+      if (neverTable) {
+        var odds = make("details", "source-details table-details");
+        odds.appendChild(make("summary", "",
+          "Never Tell Me the Odds · probability reference"));
+        odds.appendChild(make("p", "section-note",
+          "Percent chance of rolling at least the listed number of successes on 1–6 d6s."));
+        odds.appendChild(renderTable(neverTable));
+        allPanel.appendChild(odds);
+      }
+
+      host.appendChild(allPanel);
+
+      function rollAnyDie(spec) {
+        var normalized = String(spec || "2d6").toLowerCase();
+        if (normalized === "d666") {
+          var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
+          return {
+            total: digits[0] * 100 + digits[1] * 10 + digits[2],
+            display: "d666: " + digits.join(" · ")
+          };
+        }
+        if (normalized === "d66") {
+          var pair = [dice(1, 6), dice(1, 6)];
+          return {
+            total: pair[0] * 10 + pair[1],
+            display: "d66: " + pair.join(" · ")
+          };
+        }
+        var match = normalized.match(/(\d+)d(\d+)/);
+        var count = match ? Number(match[1]) : 2;
+        var sides = match ? Number(match[2]) : 6;
+        var total = dice(count, sides);
+        return { total: total, display: count + "d" + sides + ": " + total };
+      }
+
+      function tableRow(selected, total) {
+        return selected.rows.find(function (candidate) {
+          var value = candidate[selected.rollIndex];
+          var range = String(value).match(/^(\d+)(?:-(\d+))?(\+)?$/);
+          if (!range) return false;
+          var low = Number(range[1]);
+          var high = range[2] ? Number(range[2]) : low;
+          return range[3] ? total >= low : total >= low && total <= high;
+        });
+      }
+
+      function showAllTable() {
+        var selected = allTables[Number(allSelect.value)] || allTables[0];
+        allDetails.replaceChildren();
+        allDetails.appendChild(make("summary", "",
+          selected.label + " · " + selected.die + " · p. " + selected.page));
+        allDetails.appendChild(renderTable({
+          header: selected.header,
+          rows: selected.rows,
+          page: selected.page
+        }));
+        allDetails.appendChild(el("a", "button button--ghost", "Read the chapter",
+          chapterHref(selected.chapter)));
+      }
+
+      function showAllResult(title, roll, body, selected) {
+        allResult.replaceChildren();
+        allResult.hidden = false;
+        allResult.className = "roll-result roll-result--table";
+        var kicker = make("p", "chapter__kicker");
+        kicker.appendChild(make("span", "", selected.label));
+        kicker.appendChild(make("span", "", roll));
+        allResult.appendChild(kicker);
+        allResult.appendChild(make("h2", "roll-result__title", title));
+        if (body) allResult.appendChild(make("p", "roll-result__body", body));
+      }
+
+      function rollAnyTable() {
+        var selected = allTables[Number(allSelect.value)] || allTables[0];
+        var rolled = rollAnyDie(selected.die);
+        var row = tableRow(selected, rolled.total);
+        if (!row) {
+          allResult.hidden = false;
+          allResult.className = "roll-result roll-result--error";
+          allResult.replaceChildren(
+            make("h2", "roll-result__title", "No row on that roll"),
+            make("p", "roll-result__body",
+              "Rolled " + rolled.total + ", which the table does not cover.")
+          );
+          return;
+        }
+        var text = row[selected.textIndex] || "";
+        var tag = selected.tagIndex !== null && selected.tagIndex !== undefined
+          ? row[selected.tagIndex] : "";
+        var title = tag || text;
+        var body = tag ? text : "p. " + selected.page;
+        showAllResult(title, rolled.display, body, selected);
+        addHistory({ roll: rolled.display, title: title });
+      }
+
+      allSelect.addEventListener("change", function () {
+        state.allTable = allSelect.value;
+        showAllTable();
+        notify();
+      });
+      allRollButton.addEventListener("click", rollAnyTable);
+      showAllTable();
+    }
+
+    if (allSelect) state.allTable = allSelect.value;
+
+    function showTable() {
+      tableDetails.replaceChildren();
+      tableDetails.appendChild(make("summary", "",
+        table.label + " · " + table.rows.length + " entries"));
+      var data = { header: table.header, rows: table.rows.map(function (row) {
+        return [row.roll, row.text];
+      }) };
+      tableDetails.appendChild(renderTable({
+        header: data.header,
+        rows: data.rows,
+        page: table.page || 0
+      }));
+    }
+
+    function setResult(kind, title, roll, body, monster, tableLabel) {
+      result.replaceChildren();
+      result.hidden = false;
+      result.className = "roll-result roll-result--" + kind;
+      var kicker = make("p", "chapter__kicker");
+      kicker.appendChild(make("span", "", tableLabel));
+      kicker.appendChild(make("span", "", roll));
+      result.appendChild(kicker);
+      result.appendChild(make("h2", "roll-result__title", title));
+      if (body) result.appendChild(make("p", "roll-result__body", body));
+
+      if (monster) {
+        var card = make("div", "roll-result__creature");
+        card.appendChild(make("span", "chip", "Bestiary · p. " + monster.page));
+        card.appendChild(make("span", "chip", "BOD " + statValue(monster.attributes.BOD) +
+          " · AGL " + statValue(monster.attributes.AGL) +
+          " · SOL " + statValue(monster.attributes.SOL) +
+          " · WIT " + statValue(monster.attributes.WIT)));
+        card.appendChild(el("a", "button button--ghost", "Open " + displayTitle(monster.name),
+          bestiaryHref(monster.slug)));
+        result.appendChild(card);
+      }
+    }
+
+    function renderHistory() {
+      history.replaceChildren();
+      state.history.forEach(function (entry) {
+        var item = make("li", "roll-history__item");
+        item.appendChild(make("span", "chip", entry.roll));
+        item.appendChild(make("span", "", entry.title));
+        history.appendChild(item);
+      });
+      empty.hidden = state.history.length > 0;
+    }
+
+    function addHistory(entry) {
+      state.history.unshift(entry);
+      state.history = state.history.slice(0, 8);
+      renderHistory();
+      notify();
+    }
+
+    function rollEncounter() {
+      var rolled = rollEncounterRow(table);
+      if (!rolled.row) {
+        setResult("error", "No encounter on that roll", rolled.display,
+          "The table has no entry covering " + rolled.total + ". Roll again.", null, table.label);
+        return;
+      }
+      var row = rolled.row;
+      var monster = row.creature ? bestiaryBySlug.get(row.creature) : null;
+      var count = rollFormula(row.count);
+      var title = row.creatureName || row.tag || "Encounter";
+      if (row.creatureName && count !== null) title = count + " × " + row.creatureName;
+      var facts = [];
+      if (count !== null) facts.push("Count rolled: " + count + " (" + row.count + ")");
+      if (row.renown !== null && row.renown !== undefined) facts.push("Renown " + row.renown);
+      var bodyText = row.text + (facts.length ? " — " + facts.join(" · ") : "");
+      setResult("encounter", title, rolled.display, bodyText, monster, table.label);
+      addHistory({ roll: rolled.display, title: title });
+    }
+
+    rollButton.addEventListener("click", rollEncounter);
+
+    select.addEventListener("change", function () {
+      table = tables.find(function (candidate) { return candidate.label === select.value; }) || tables[0];
+      state.table = table.label;
+      showTable();
+      if (options.updateUrl !== false) {
+        var url = new URL(window.location.href);
+        url.searchParams.set("table", table.label);
+        window.history.replaceState({}, "", url);
+      }
+      notify();
+    });
+
+    weatherButton.addEventListener("click", function () {
+      var rolled = rollArrayTable(BOOK.dm.weatherTable);
+      if (!rolled.row) return;
+      setResult("weather", rolled.row[1], "2d6: " + rolled.roll,
+        "Weather phenomena for the next cycle.", null, "Weather");
+      addHistory({ roll: "2d6: " + rolled.roll, title: rolled.row[1] });
+    });
+
+    zoneButton.addEventListener("click", function () {
+      var rolled = rollArrayTable(BOOK.dm.zoneTable);
+      if (!rolled.row) return;
+      setResult("zone", rolled.row[1], "d66: " + rolled.roll,
+        "The next unexplored hex the crew enters.", null, "Zone type");
+      addHistory({ roll: "d66: " + rolled.roll, title: rolled.row[1] });
+    });
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key.toLowerCase() !== "r") return;
+      var tag = (event.target.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      rollEncounter();
+    });
+
+    function getState() {
+      return {
+        table: state.table,
+        allTable: state.allTable,
+        history: state.history.slice()
+      };
+    }
+
+    function setState(data) {
+      if (!data || typeof data !== "object") return;
+      var nextTable = tables.find(function (candidate) { return candidate.label === data.table; });
+      if (nextTable) {
+        table = nextTable;
+        select.value = table.label;
+        state.table = table.label;
+        showTable();
+      }
+      if (Array.isArray(data.history)) {
+        state.history = data.history.filter(function (entry) {
+          return entry && typeof entry === "object" && (entry.roll || entry.title);
+        }).slice(0, 8).map(function (entry) {
+          return { roll: String(entry.roll || ""), title: String(entry.title || "") };
+        });
+        renderHistory();
+      }
+      if (allSelect && data.allTable !== undefined && data.allTable !== null && data.allTable !== "") {
+        var index = Number(data.allTable);
+        if (!Number.isNaN(index) && allTables[index]) {
+          allSelect.value = String(index);
+          state.allTable = allSelect.value;
+          allSelect.dispatchEvent(new Event("change"));
+        }
+      }
+    }
+
+    showTable();
+    renderHistory();
+
+    return {
+      panel: panel,
+      allPanel: allPanel,
+      getState: getState,
+      setState: setState
+    };
+  }
+
+  /* ---------- Boot ---------- */
+
+  function init() {
+    initShell();
+    switch (PAGE) {
+      case "rules":
+        initRules();
+        break;
+      case "archetypes":
+        initArchetypes();
+        break;
+      case "archetype":
+        initArchetypePage();
+        break;
+      case "bestiary":
+        if (new URLSearchParams(window.location.search).get("creature")) {
+          initBestiaryEntry();
+        } else {
+          initBestiaryIndex();
+        }
+        break;
+      case "bestiary-entry":
+        initBestiaryEntry();
+        break;
+      case "character-sheet":
+        initCharacterSheet();
+        break;
+      case "hex-map":
+        initHexMap();
+        break;
+      case "dm-screen":
+        initDmScreen();
+        break;
+      case "encounters":
+        window.location.replace(link("dm-screen.html#dm-encounters"));
+        break;
+      default:
+        break;
+    }
+    if (chapterEl) {
+      annotateGlossary(chapterEl);
+      fitPageTitle();
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
