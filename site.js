@@ -7014,6 +7014,11 @@
     }
     function renderMap() {
       window.clearTimeout(renderTimer);
+      var viewRect = svg.getBoundingClientRect();
+      if (viewRect.width > 0 && viewRect.height > 0) {
+        HEX_VIEW_W = Math.max(320, Math.round(viewRect.width));
+        HEX_VIEW_H = Math.max(240, Math.round(viewRect.height));
+      }
       svg.setAttribute("viewBox", "0 0 " + HEX_VIEW_W + " " + HEX_VIEW_H);
       svg.replaceChildren();
       var range = visibleRange();
@@ -7542,6 +7547,7 @@
       aside.appendChild(paperDetails);
     }
     chapterEl.appendChild(layout);
+    window.addEventListener("resize", scheduleRender);
 
     renderMap();
     updateHover(null);
