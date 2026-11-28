@@ -1,6 +1,6 @@
 # Welcome to the Blackout
 
-Static rules reference, character sheet, DM screen, hex map, and bestiary for the Blackout playtest.
+Official static rules reference, character sheet, DM screen, hex map, and bestiary for the Blackout playtest.
 
 ## Local preview
 
@@ -39,6 +39,8 @@ export NEOCITIES_API_KEY='...'
 ```
 
 For GitHub Actions, add a repository secret named `NEOCITIES_API_KEY` under **Settings → Secrets and variables → Actions**. Pushes to `main` that touch site files or the deploy script publish automatically. The workflow can also be started manually with **Run workflow**.
+
+The uploader stages the site, writes a `version.json` for the current commit, and appends `?v=<commit>` to local stylesheet, script, and image references before uploading. `theme.js` checks `version.json` and performs one cache-busting navigation if a browser is holding an older document, so a new deployment does not keep serving old CSS or JavaScript.
 
 The uploader excludes `.git/`, `.github/`, `_source/`, `README.md`, `deploy-neocities.sh`, and `.gitignore`; only the static site is sent to Neocities.
 

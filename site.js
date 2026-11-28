@@ -1981,7 +1981,7 @@
     var abilityHead = make("div", "play-abilities__head");
     abilityHead.appendChild(make("h2", "sheet-section__title", "Abilities"));
     var abilityResetBar = make("div", "play-ability-resets");
-    var restResetButton = make("button", "button button--tiny button--ghost", "Rest");
+    var restResetButton = make("button", "button button--tiny button--ghost", "Rest uses");
     restResetButton.type = "button";
     restResetButton.title = "Reset abilities that recover on a Rest.";
     var dayResetButton = make("button", "button button--tiny button--ghost", "New day");
@@ -2214,6 +2214,16 @@
     exhaustionLabel.appendChild(exhaustionInfo);
     exhaustionGroup.appendChild(exhaustionLabel);
     playTools.appendChild(exhaustionGroup);
+    var restActions = make("div", "play-rest-actions");
+    var restButton = make("button", "button button--tiny", "Rest…");
+    restButton.type = "button";
+    restButton.title = "Rest: spend 1 Ration, recover 3 + BOD Fatigue per hour, and lose 1 Stress per hour.";
+    var downtimeButton = make("button", "button button--tiny button--ghost", "Downtime…");
+    downtimeButton.type = "button";
+    downtimeButton.title = "Complete a Safe Zone Downtime: restore maximum Fatigue, clear Stress, reduce exhaustion by one stage, and reset daily abilities.";
+    restActions.appendChild(restButton);
+    restActions.appendChild(downtimeButton);
+    playTools.appendChild(restActions);
     playTools.appendChild(miscRoll);
     statsWrap.appendChild(playTools);
 
@@ -3180,7 +3190,9 @@
       inventorySlots.replaceChildren();
       entries.forEach(function (entry) {
         var card = make("div", "play-slot play-slot--" + entry.type);
-        card.style.gridColumn = "span " + Math.min(4, Math.max(1, entry.slots));
+        var span = Math.min(4, Math.max(1, entry.slots));
+        card.style.flex = "0 0 calc(9.5rem * " + span + " + 0.25rem * " +
+          Math.max(0, span - 1) + ")";
         card.title = entry.name + (entry.meta ? " · " + entry.meta : "");
         card.appendChild(make("span", "play-slot__kind", entry.type));
         card.appendChild(make("strong", "play-slot__name", entry.name));
@@ -3581,7 +3593,7 @@
       });
     }
 
-    function resetAbilityUses(kind) {
+    function resetAbilityUses(kind, silent) {
       if (!RULES) return;
       abilityRosterState.ids.forEach(function (id) {
         var ability = RULES.getAbility(id);
@@ -3590,15 +3602,138 @@
           abilityUses[id] = 0;
         }
       });
+      if (silent) return;
       scheduleSave();
       recordHistory();
       renderAbilityRoster();
+    }
+
+    function isRation(item) {
+      return !!item && /^rations?\b/i.test(String(item.name || "").trim());
+    }
+
+    function rationCount() {
+      return inventoryItems.filter(isRation).length;
+    }
+
+    function consumeRation() {
+      var index = inventoryItems.findIndex(isRation);
+      if (index === -1) return false;
+      inventoryItems.splice(index, 1);
+      renderInventoryList();
+      updateInventoryMeter();
+      return true;
+    }
+
+    function restHourlyFatigue() {
+      return 3 + attrValue("BOD");
+    }
+
+    function openRestDialog() {
+      var available = rationCount();
+      openSheetModal("Take a Rest", function (body, close) {
+        body.appendChild(make("p", "sheet-modal__lead",
+          "A Rest consumes 1 Ration regardless of length. Each hour restores " +
+          restHourlyFatigue() + " Fatigue (3 + BOD) and removes 1 Stress. Rest abilities reset."));
+
+        var formEl = make("div", "sheet-modal__form");
+        var hoursField = make("label", "field");
+        hoursField.appendChild(make("span", "field__label", "Hours resting"));
+        var hoursInput = make("input", "input");
+        hoursInput.type = "number";
+        hoursInput.min = "1";
+        hoursInput.max = "12";
+        hoursInput.step = "1";
+        hoursInput.value = "1";
+        hoursField.appendChild(hoursInput);
+        formEl.appendChild(hoursField);
+        body.appendChild(formEl);
+
+        var preview = make("p", "sheet-modal__lead");
+        body.appendChild(preview);
+        var rationsLine = make("p", "sheet-modal__lead");
+        body.appendChild(rationsLine);
+
+        function updatePreview() {
+          var hours = Math.max(1, Math.min(12, Math.floor(Number(hoursInput.value) || 1)));
+          var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
+          var fatigue = Math.max(0, Number(form.elements.fatigue.value) || 0);
+          var stress = Math.max(0, Number(form.elements.stress.value) || 0);
+          var fatigueGain = Math.min(Math.max(0, max - fatigue), hours * restHourlyFatigue());
+          var stressLoss = Math.min(stress, hours);
+          preview.textContent = "After " + hours + " hour" + (hours === 1 ? "" : "s") +
+            ": +" + fatigueGain + " Fatigue, −" + stressLoss + " Stress.";
+          rationsLine.textContent = available
+            ? available + " Ration" + (available === 1 ? "" : "s") + " available; this Rest spends 1."
+            : "No Ration in inventory. Add a Ration before resting.";
+        }
+        hoursInput.addEventListener("input", updatePreview);
+        updatePreview();
+
+        var footer = make("div", "sheet-modal__actions");
+        var cancel = make("button", "button button--tiny button--ghost", "Cancel");
+        cancel.type = "button";
+        cancel.addEventListener("click", close);
+        footer.appendChild(cancel);
+        var confirm = make("button", "button button--tiny", "Rest");
+        confirm.type = "button";
+        confirm.disabled = !available;
+        confirm.addEventListener("click", function () {
+          var hours = Math.max(1, Math.min(12, Math.floor(Number(hoursInput.value) || 1)));
+          if (!consumeRation()) {
+            setStatus("A Rest needs 1 Ration.", "error");
+            updatePreview();
+            return;
+          }
+          var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
+          var fatigue = Math.max(0, Number(form.elements.fatigue.value) || 0);
+          var stress = Math.max(0, Number(form.elements.stress.value) || 0);
+          var gain = Math.min(Math.max(0, max - fatigue), hours * restHourlyFatigue());
+          form.elements.fatigue.value = String(Math.min(max, fatigue + gain));
+          form.elements.stress.value = String(Math.max(0, stress - hours));
+          resetAbilityUses("rest", true);
+          renderAbilityRoster();
+          clampFatigue();
+          scheduleSave();
+          recordHistory();
+          setStatus("Rested " + hours + " hour" + (hours === 1 ? "" : "s") +
+            ": +" + gain + " Fatigue, −" + Math.min(stress, hours) + " Stress, −1 Ration.", "ok");
+          close();
+        });
+        footer.appendChild(confirm);
+        body.appendChild(footer);
+      });
+    }
+
+    function applyDowntime() {
+      if (!window.confirm(
+        "Complete a Safe Zone Downtime? This restores maximum Fatigue, clears Stress, " +
+        "reduces exhaustion by one stage, and resets daily abilities.")) {
+        return;
+      }
+      var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
+      form.elements.fatigue.value = String(max);
+      form.elements.stress.value = "0";
+      var stage = Math.max(0, (Number(exhaustionSelect.value) || 0) - 1);
+      exhaustionSelect.value = String(stage);
+      syncExhaustion();
+      resetAbilityUses("rest", true);
+      resetAbilityUses("day", true);
+      renderAbilityRoster();
+      clampFatigue();
+      scheduleSave();
+      recordHistory();
+      setStatus("Downtime complete: Fatigue restored, Stress cleared, exhaustion reduced" +
+        (stage ? " to stage " + stage : " to none") + ".", "ok");
     }
 
     restResetButton.addEventListener("click", function () {
       resetAbilityUses("rest");
       setStatus("Rest uses reset.", "ok");
     });
+
+    restButton.addEventListener("click", openRestDialog);
+    downtimeButton.addEventListener("click", applyDowntime);
 
     dayResetButton.addEventListener("click", function () {
       resetAbilityUses("day");
@@ -6574,20 +6709,6 @@
       chapterHref("travel-and-cycles")));
     aside.appendChild(legend);
 
-    var reference = figure("planefall-map.png", "book-figure--map");
-    if (reference) {
-      var referenceDetails = make("details", "source-details");
-      referenceDetails.appendChild(make("summary", "", "Reference: Planefall map"));
-      referenceDetails.appendChild(reference);
-      aside.appendChild(referenceDetails);
-    }
-    var paper = figure("hex-paper.png", "book-figure--sheet");
-    if (paper) {
-      var paperDetails = make("details", "source-details");
-      paperDetails.appendChild(make("summary", "", "Blank hex paper"));
-      paperDetails.appendChild(paper);
-      aside.appendChild(paperDetails);
-    }
     body.appendChild(aside);
     chapterEl.appendChild(body);
 
@@ -7536,20 +7657,6 @@
       chapterHref("travel-and-cycles")));
     aside.appendChild(legend);
 
-    var reference = figure("planefall-map.png", "book-figure--map");
-    if (reference) {
-      var referenceDetails = make("details", "source-details");
-      referenceDetails.appendChild(make("summary", "", "Reference: Planefall map"));
-      referenceDetails.appendChild(reference);
-      aside.appendChild(referenceDetails);
-    }
-    var paper = figure("hex-paper.png", "book-figure--sheet");
-    if (paper) {
-      var paperDetails = make("details", "source-details");
-      paperDetails.appendChild(make("summary", "", "Blank hex paper"));
-      paperDetails.appendChild(paper);
-      aside.appendChild(paperDetails);
-    }
     chapterEl.appendChild(layout);
     window.addEventListener("resize", scheduleRender);
 
@@ -7733,16 +7840,6 @@
     actions.appendChild(status);
     dmToolbar.appendChild(actions);
     chapterEl.appendChild(dmToolbar);
-
-    var index = make("nav", "dm-index");
-    [["quick-rules", "Quick rules"], ["conditions", "Conditions"], ["actions", "Actions"],
-     ["encounters", "Encounters"], ["all-tables", "All tables"], ["travel", "Travel"],
-     ["exhaustion", "Exhaustion"], ["weapon-tags", "Tags"], ["notes", "Notes"]].forEach(function (pair) {
-      var anchor = make("a", "chip", pair[1]);
-      anchor.href = "#dm-" + pair[0];
-      index.appendChild(anchor);
-    });
-    chapterEl.appendChild(index);
 
     var dashboard = make("div", "dm-dashboard-grid");
 
@@ -7989,11 +8086,11 @@
     var notify = typeof options.onChange === "function" ? options.onChange : function () {};
     var allSelect = null;
 
-    var panel = make("section", "dm-panel dm-panel--encounters");
+    var panel = make("section", "dm-panel dm-panel--encounters dm-panel--rolling");
     panel.id = "dm-encounters";
     var panelHead = make("div", "dm-panel__head");
-    panelHead.appendChild(make("h2", "", "Encounters"));
-    panelHead.appendChild(make("span", "chip", "d666 tables"));
+    panelHead.appendChild(make("h2", "", "Roll"));
+    panelHead.appendChild(make("span", "chip", "encounters · tables · weather"));
     panel.appendChild(panelHead);
 
     if (!table) {
@@ -8038,6 +8135,9 @@
     result.setAttribute("aria-live", "polite");
     panel.appendChild(result);
 
+    var allBlockHost = make("div", "dm-roll-blocks");
+    panel.appendChild(allBlockHost);
+
     var historyPanel = make("section", "generator-history");
     historyPanel.appendChild(make("h3", "", "Recent rolls"));
     var empty = make("p", "empty-state", "Nothing rolled yet.");
@@ -8055,10 +8155,10 @@
     var allDetails = null;
     var allResult = null;
     if (allTables.length) {
-      allPanel = make("section", "dm-panel generator-all-tables");
+      allPanel = make("div", "dm-roll-block generator-all-tables");
       allPanel.id = "dm-all-tables";
       var allHead = make("div", "dm-panel__head");
-      allHead.appendChild(make("h2", "", "All roll tables"));
+      allHead.appendChild(make("h3", "", "Other roll tables"));
       allHead.appendChild(make("span", "chip", "weather · zones · loot"));
       allPanel.appendChild(allHead);
       allPanel.appendChild(make("p", "section-note",
@@ -8104,7 +8204,7 @@
         allPanel.appendChild(odds);
       }
 
-      host.appendChild(allPanel);
+      allBlockHost.appendChild(allPanel);
 
       function rollAnyDie(spec) {
         var normalized = String(spec || "2d6").toLowerCase();

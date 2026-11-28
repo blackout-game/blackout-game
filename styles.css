@@ -3600,6 +3600,13 @@ body.is-editing .play-identity {
   gap: 0.28rem;
 }
 
+.play-rest-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem;
+}
+
 .play-exhaustion__label {
   display: inline-flex;
   align-items: center;
@@ -4362,14 +4369,22 @@ body.has-character:not(.is-editing) .weapon-row .weapon-name:disabled {
 }
 
 .play-slot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
   gap: 0.25rem;
   margin: 0.25rem 0 0.2rem;
+  padding-bottom: 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
 }
 
 .play-slot {
   position: relative;
+  flex: 0 0 9.5rem;
+  width: 9.5rem;
   min-width: 0;
   min-height: 2.35rem;
   padding: 0.15rem 1rem 0.15rem 0.2rem;
@@ -4912,7 +4927,7 @@ body.has-character:not(.is-editing) .play-inventory-manage {
 
 /* Play sheet readability and density pass */
 .play-sheet {
-  grid-template-rows: auto auto minmax(0, 1.35fr) minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1.35fr) auto auto;
   align-content: stretch;
   gap: 0.4rem;
 }
@@ -5705,15 +5720,6 @@ body.has-character:not(.is-editing) .play-identity .field:nth-child(1) .play-ide
 
 /* ---------- DM screen ---------- */
 
-.dm-index {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0 0 1.2rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid var(--line);
-}
-
 .dm-actions {
   display: flex;
   flex-wrap: wrap;
@@ -5924,15 +5930,14 @@ body.has-character:not(.is-editing) .play-identity .field:nth-child(1) .play-ide
   }
 }
 
-.dm-panel.generator-all-tables {
-  margin: 0 0 0.9rem;
-  padding: 1rem 1.1rem 1.15rem;
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
+.dm-roll-block {
+  margin-top: 0.45rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--line);
 }
 
-.dm-panel.generator-all-tables .section-note {
-  margin-bottom: 0.7rem;
+.dm-roll-block .section-note {
+  margin-bottom: 0.35rem;
 }
 
 /* ---------- Dense DM dashboard ---------- */
@@ -6043,29 +6048,17 @@ body.dm-dashboard #chapter {
   display: none;
 }
 
-body.dm-dashboard .dm-index {
-  flex: 0 0 auto;
-  gap: 0.18rem;
-  margin: 0 0 0.4rem;
-  padding: 0 0 0.3rem;
-  border-bottom: 1px solid var(--line);
-}
-
-body.dm-dashboard .dm-index .chip {
-  padding: 0.12rem 0.35rem;
-  font-size: 0.55rem;
-}
-
 .dm-dashboard-grid {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: minmax(16rem, 0.92fr) minmax(20rem, 1.2fr) minmax(17rem, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
+  grid-template-columns: minmax(16rem, 0.92fr) minmax(20rem, 1.2fr) minmax(19rem, 1fr);
+  grid-template-rows: auto minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) 6.5rem;
   grid-template-areas:
-    "quick quick quick"
-    "conditions encounter travel"
-    "actions tables tags"
-    "exhaustion notes notes";
+    "quick quick notes"
+    "conditions roller notes"
+    "actions roller notes"
+    "travel tags notes"
+    "exhaustion exhaustion notes";
   gap: 0.4rem;
   min-height: 0;
 }
@@ -6073,8 +6066,7 @@ body.dm-dashboard .dm-index .chip {
 #dm-quick-rules { grid-area: quick; }
 #dm-conditions { grid-area: conditions; }
 #dm-actions { grid-area: actions; }
-#dm-encounters { grid-area: encounter; }
-#dm-all-tables { grid-area: tables; }
+#dm-encounters { grid-area: roller; }
 #dm-exhaustion { grid-area: exhaustion; }
 #dm-travel { grid-area: travel; }
 #dm-weapon-tags { grid-area: tags; }
@@ -6375,10 +6367,11 @@ body.dm-dashboard .dm-panel--notes .dm-notes-field {
     grid-template-rows: auto;
     grid-template-areas:
       "quick quick"
-      "conditions encounter"
-      "actions tables"
+      "conditions roller"
+      "actions roller"
       "travel tags"
-      "exhaustion notes";
+      "exhaustion exhaustion"
+      "notes notes";
   }
 
   body.dm-dashboard .dm-panel {
@@ -6405,11 +6398,10 @@ body.dm-dashboard .dm-panel--notes .dm-notes-field {
   #dm-conditions { order: 2; }
   #dm-actions { order: 3; }
   #dm-encounters { order: 4; }
-  #dm-all-tables { order: 5; }
-  #dm-travel { order: 6; }
-  #dm-exhaustion { order: 7; }
-  #dm-weapon-tags { order: 8; }
-  #dm-notes { order: 9; }
+  #dm-travel { order: 5; }
+  #dm-exhaustion { order: 6; }
+  #dm-weapon-tags { order: 7; }
+  #dm-notes { order: 8; }
 
   body.dm-dashboard .dm-panel {
     margin-bottom: 0.4rem;
@@ -6760,20 +6752,6 @@ body.dm-dashboard .dm-panel--notes .dm-notes-field {
   color: var(--ink-soft);
 }
 
-.generator-all-tables {
-  margin-top: 2rem;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--line);
-}
-
-.generator-all-tables .section-note {
-  max-width: 46rem;
-  margin: 0 0 0.2rem;
-  color: var(--ink-soft);
-  font-family: var(--sans);
-  font-size: 0.82rem;
-  line-height: 1.55;
-}
 
 .generator-controls--compact {
   margin-top: 1rem;
@@ -7351,7 +7329,6 @@ body.dm-dashboard .dm-panel--notes .dm-notes-field {
   .dm-toolbar,
   .dm-lan,
   .generator-controls,
-  .dm-index,
   .dm-controls,
   .bestiary-views,
   .dice-buttons,
@@ -7497,6 +7474,11 @@ body.dm-dashboard .dm-panel--notes .dm-notes-field {
 
   .play-sheet {
     display: block;
+  }
+
+  .play-slot-grid {
+    flex-wrap: wrap;
+    overflow: visible;
   }
 
   .play-slot {
