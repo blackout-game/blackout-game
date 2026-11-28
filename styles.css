@@ -6017,25 +6017,25 @@ body.dm-dashboard .dm-panel--notes {
 
 .dm-quick-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 0.25rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.35rem;
 }
 
 .dm-quick-card {
   min-width: 0;
-  max-height: 4rem;
-  padding: 0.25rem 0.32rem 0.28rem;
-  overflow: hidden;
+  max-height: none;
+  padding: 0.36rem 0.45rem 0.4rem;
+  overflow: visible;
   background: var(--panel);
   border: 1px solid var(--line-soft);
   border-radius: 0.2rem;
 }
 
 .dm-quick-card h3 {
-  margin: 0 0 0.12rem;
+  margin: 0 0 0.18rem;
   color: var(--accent);
   font-family: var(--sans);
-  font-size: 0.54rem;
+  font-size: 0.62rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -6043,15 +6043,15 @@ body.dm-dashboard .dm-panel--notes {
 
 .dm-quick-card__summary {
   display: -webkit-box;
-  max-height: 2.6em;
+  max-height: 5.2em;
   margin: 0;
   overflow: hidden;
   color: var(--ink-soft);
   font-family: var(--sans);
-  font-size: 0.58rem;
+  font-size: 0.66rem;
   line-height: 1.3;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 4;
 }
 
 .dm-quick-card__details {
@@ -6154,6 +6154,11 @@ body.dm-dashboard .dm-panel--notes {
   .dm-quick-grid,
   .dm-tag-list {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dm-quick-card {
+    max-height: none;
+    overflow: visible;
   }
 
   .dm-lan__url {
