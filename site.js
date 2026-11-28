@@ -211,6 +211,7 @@
     document.addEventListener("focusout", function (event) {
       if (event.target.closest(".term")) hideTermTooltip();
     });
+    document.addEventListener("scroll", hideTermTooltip, true);
     window.addEventListener("scroll", hideTermTooltip, { passive: true });
     window.addEventListener("resize", hideTermTooltip);
   }
@@ -2228,6 +2229,9 @@
     ["mouseleave", "blur"].forEach(function (eventName) {
       exhaustionInfo.addEventListener(eventName, hideTermTooltip);
     });
+    document.addEventListener("scroll", hideTermTooltip, true);
+    window.addEventListener("scroll", hideTermTooltip, { passive: true });
+    window.addEventListener("resize", hideTermTooltip);
 
     form.appendChild(statsWrap);
 
@@ -7561,7 +7565,7 @@
     item.tabIndex = 0;
     var head = make("div", "dm-quick-ref__head");
     head.appendChild(make("h3", "", title));
-    head.appendChild(make("span", "dm-quick-ref__hint", "Hover for full rules"));
+    head.appendChild(make("span", "dm-quick-ref__hint", "Hover or tap"));
     item.appendChild(head);
     item.appendChild(make("p", "dm-quick-ref__summary", summary));
     var full = make("div", "dm-quick-ref__full");
@@ -7615,7 +7619,6 @@
        "Seriously Difficult Terrain adds 1 hour. Zones are roughly three miles across. Resting for more than four hours in one Zone can attract unwanted attention; a cycle is the standard recovery/travel rhythm.", "travel-and-cycles"]
     ].forEach(function (entry) {
       var card = make("article", "dm-quick-card");
-      card.title = entry[2];
       card.appendChild(make("h3", "", entry[0]));
       card.appendChild(make("p", "dm-quick-card__summary", entry[1]));
       card.appendChild(el("a", "dm-quick-card__link", "Rules", chapterHref(entry[3])));
@@ -7826,7 +7829,7 @@
     travelPanel.id = "dm-travel";
     travelPanel.appendChild(make("h2", "", "Travel quick reference"));
     travelPanel.appendChild(make("p", "section-note",
-      "Hover or focus a topic for the full rules."));
+      "Hover, focus, or tap a topic for the full rules."));
     [
       ["Distance",
        "Melee, close, far, v far, distant. A Move Action shifts one range; Difficult Terrain makes it a Major Action. Most fights start at far range.",

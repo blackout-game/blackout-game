@@ -4328,11 +4328,25 @@ body.has-character:not(.is-editing) .weapon-row .weapon-name:disabled {
   height: 2.6rem;
 }
 
+.play-gear {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
+}
+
 .play-gear__head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.25rem 0.35rem;
+  background: var(--panel);
 }
 
 .play-gear__head .sheet-section__title {
@@ -4349,8 +4363,8 @@ body.has-character:not(.is-editing) .weapon-row .weapon-name:disabled {
 
 .play-slot-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(4.2rem, 1fr));
-  gap: 0.16rem;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.25rem;
   margin: 0.25rem 0 0.2rem;
 }
 
@@ -4376,15 +4390,16 @@ body.has-character:not(.is-editing) .weapon-row .weapon-name:disabled {
 }
 
 .play-slot__name {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
   color: var(--ink);
   font-family: var(--sans);
   font-size: 0.55rem;
   font-weight: 700;
   line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
 }
 
 .play-slot__meta {
@@ -4897,15 +4912,21 @@ body.has-character:not(.is-editing) .play-inventory-manage {
 
 /* Play sheet readability and density pass */
 .play-sheet {
-  grid-template-rows: auto auto auto auto auto;
-  align-content: start;
+  grid-template-rows: auto auto minmax(0, 1.35fr) minmax(0, 1fr) auto;
+  align-content: stretch;
   gap: 0.4rem;
 }
 
 .play-skills,
-.play-abilities {
-  align-self: start;
+.play-abilities,
+.play-side {
+  align-self: stretch;
+  height: 100%;
   max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .play-sheet .sheet-section,
@@ -5174,8 +5195,15 @@ body.has-character:not(.is-editing) .play-identity .field:nth-child(1) .play-ide
   font-size: 1.35rem;
 }
 
+.play-notes {
+  display: flex;
+  flex-direction: column;
+}
+
 .play-notes textarea.input {
-  height: 3.2rem;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 3.2rem;
 }
 
 @media (max-width: 80rem) {
@@ -5210,8 +5238,19 @@ body.has-character:not(.is-editing) .play-identity .field:nth-child(1) .play-ide
   }
 
   .play-skills,
-  .play-abilities {
+  .play-abilities,
+  .play-side {
+    height: auto;
+    max-height: none;
     overflow: visible;
+  }
+
+  .play-gear {
+    overflow: visible;
+  }
+
+  .play-gear__head {
+    position: static;
   }
 
   .play-side {
@@ -5830,19 +5869,17 @@ body.has-character:not(.is-editing) .play-identity .field:nth-child(1) .play-ide
 }
 
 .dm-quick-ref__full {
-  position: absolute;
-  top: calc(100% + 0.35rem);
-  left: 0;
-  z-index: 30;
+  position: static;
   display: none;
-  width: min(32rem, calc(100vw - 2rem));
-  max-height: 24rem;
-  overflow: auto;
-  padding: 0.85rem 0.95rem;
-  background: var(--panel-2);
+  width: auto;
+  max-height: none;
+  overflow: visible;
+  margin: 0.35rem 0 0.15rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 0.35rem;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+  border-radius: 0.28rem;
+  box-shadow: none;
 }
 
 .dm-quick-ref__full p {
@@ -6048,6 +6085,8 @@ body.dm-dashboard .dm-panel {
   margin: 0;
   padding: 0.42rem 0.52rem 0.48rem;
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   border-radius: 0.28rem;
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
@@ -6196,8 +6235,8 @@ body.dm-dashboard .dm-panel .dm-quick-ref__hint {
 }
 
 body.dm-dashboard .dm-panel .dm-quick-ref__full {
-  width: min(28rem, calc(100vw - 2rem));
-  max-height: 18rem;
+  width: auto;
+  max-height: none;
   padding: 0.55rem 0.65rem;
 }
 
@@ -6214,16 +6253,27 @@ body.dm-dashboard .dm-panel .dm-notes-field {
 }
 
 body.dm-dashboard .dm-panel--notes {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+}
+
+body.dm-dashboard .dm-panel--notes .dm-notes-field {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 3.2rem;
 }
 
 .dm-quick-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
   gap: 0.35rem;
 }
 
 .dm-quick-card {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   max-height: none;
   padding: 0.36rem 0.45rem 0.4rem;
@@ -6277,6 +6327,7 @@ body.dm-dashboard .dm-panel--notes {
 
 .dm-quick-card__link {
   display: inline-block;
+  align-self: flex-start;
   margin-top: 0.1rem;
   color: var(--accent);
   font-family: var(--sans);
@@ -6346,8 +6397,19 @@ body.dm-dashboard .dm-panel--notes {
   }
 
   .dm-dashboard-grid {
-    display: block;
+    display: flex;
+    flex-direction: column;
   }
+
+  #dm-quick-rules { order: 1; }
+  #dm-conditions { order: 2; }
+  #dm-actions { order: 3; }
+  #dm-encounters { order: 4; }
+  #dm-all-tables { order: 5; }
+  #dm-travel { order: 6; }
+  #dm-exhaustion { order: 7; }
+  #dm-weapon-tags { order: 8; }
+  #dm-notes { order: 9; }
 
   body.dm-dashboard .dm-panel {
     margin-bottom: 0.4rem;
@@ -7447,9 +7509,15 @@ body.dm-dashboard .dm-panel--notes {
 
   .play-skills,
   .play-abilities,
-  .play-side {
+  .play-side,
+  .play-gear {
+    height: auto;
     max-height: none;
     overflow: visible;
+  }
+
+  .play-gear__head {
+    position: static;
   }
 
   .play-side {
