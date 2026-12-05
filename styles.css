@@ -401,6 +401,21 @@ input {
   text-transform: uppercase;
 }
 
+.toc__group {
+  margin: 0.55rem 0 0.2rem;
+}
+
+.toc__group-title {
+  margin: 0;
+  padding: 0 0.65rem;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 .toc__list {
   margin: 0;
   padding: 0;

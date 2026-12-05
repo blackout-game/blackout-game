@@ -266,8 +266,9 @@
           ".page-header,.page-header__lede,.chapter__kicker,.chapter__title," +
           ".creation-panel,.section-title,.archetype-card__kicker,.archetype-card__tagline," +
           ".monster-card__kicker,.book-figure__caption," +
-          ".stat-block__name,.ability-card__name,.monster-card__name," +
-          ".archetype-card__name,.play-armor-readout"
+          ".stat-block,.stat-block__name,.stat-traits,.ability-card__name,.monster-card__name," +
+          ".archetype-card__name,.play-armor-readout," +
+          ".bestiary-band,.bestiary-traits,.bestiary-table-wrap"
         )) {
           return NodeFilter.FILTER_REJECT;
         }
@@ -681,6 +682,27 @@
   }
 
   function buildToc() {
+    var groupIds = {};
+    (BOOK.groups || []).forEach(function (group) {
+      groupIds[group.id] = true;
+    });
+    function appendTocLink(parent, chapterId, className) {
+      var chapter = chapterById.get(chapterId);
+      if (!chapter) return null;
+      var item = make("li");
+      var chapterLink = make("a", "toc__link" + (className ? " " + className : ""));
+      chapterLink.href = chapterHref(chapterId);
+      chapterLink.dataset.chapter = chapterId;
+      chapterLink.title = displayTitle(chapter.title);
+      chapterLink.setAttribute("aria-label",
+        displayTitle(chapter.title) + ", page " + chapter.page);
+      chapterLink.appendChild(make("span", "", displayTitle(chapter.title)));
+      chapterLink.appendChild(make("span", "toc__page", "p. " + chapter.page));
+      item.appendChild(chapterLink);
+      parent.appendChild(item);
+      return item;
+    }
+
     BOOK.parts.forEach(function (part) {
       if (part.id === "bestiary") {
         var bestiarySection = make("section", "toc__part");
@@ -690,6 +712,8 @@
         var bestiaryItem = make("li");
         var bestiaryLink = make("a", "toc__link");
         bestiaryLink.href = link("bestiary.html");
+        bestiaryLink.setAttribute("aria-label",
+          "All creatures, " + BOOK.bestiary.length + " entries");
         bestiaryLink.appendChild(make("span", "", "All creatures"));
         bestiaryLink.appendChild(make("span", "toc__page", BOOK.bestiary.length + " entries"));
         bestiaryItem.appendChild(bestiaryLink);
@@ -703,40 +727,43 @@
       section.appendChild(make("p", "toc__part-title", part.title));
 
       var list = make("ul", "toc__list");
+      var orphanGroups = {};
       part.chapters.forEach(function (id) {
         var chapter = chapterById.get(id);
-        if (!chapter || (chapter.group && chapter.group !== id)) return;
+        if (!chapter) return;
+        if (chapter.group && chapter.group !== id) {
+          // Split children whose parent chapter/group was dropped (the Traits
+          // List and the Planefall zones) still need a place in the contents.
+          if (chapterById.has(chapter.group) || groupIds[chapter.group]) return;
+          if (orphanGroups[chapter.group]) return;
+          orphanGroups[chapter.group] = true;
+          var groupItem = make("li", "toc__group");
+          groupItem.appendChild(make("p", "toc__group-title",
+            displayTitle(chapter.groupTitle || chapter.group)));
+          var groupList = make("ul", "toc__sublist");
+          part.chapters.forEach(function (childId) {
+            var child = chapterById.get(childId);
+            if (child && child.group === chapter.group) {
+              appendTocLink(groupList, childId, "toc__link--child");
+            }
+          });
+          groupItem.appendChild(groupList);
+          list.appendChild(groupItem);
+          return;
+        }
 
-        var item = make("li");
-        var chapterLink = make("a", "toc__link");
-        chapterLink.href = chapterHref(id);
-        chapterLink.dataset.chapter = id;
-        chapterLink.title = displayTitle(chapter.title);
-        chapterLink.appendChild(make("span", "", displayTitle(chapter.title)));
-        chapterLink.appendChild(make("span", "toc__page", "p. " + chapter.page));
-        item.appendChild(chapterLink);
-
+        var item = appendTocLink(list, id);
+        if (!item) return;
         var group = (BOOK.groups || []).find(function (candidate) {
           return candidate.id === id;
         });
         if (group && group.chapters.length) {
           var sublist = make("ul", "toc__sublist");
           group.chapters.forEach(function (childId) {
-            var child = chapterById.get(childId);
-            if (!child) return;
-            var childLink = make("a", "toc__link toc__link--child");
-            childLink.href = chapterHref(childId);
-            childLink.dataset.chapter = childId;
-            childLink.title = displayTitle(child.title);
-            childLink.appendChild(make("span", "", displayTitle(child.title)));
-            childLink.appendChild(make("span", "toc__page", "p. " + child.page));
-            var childItem = make("li");
-            childItem.appendChild(childLink);
-            sublist.appendChild(childItem);
+            appendTocLink(sublist, childId, "toc__link--child");
           });
           item.appendChild(sublist);
         }
-        list.appendChild(item);
       });
       section.appendChild(list);
       tocEl.appendChild(section);
@@ -1014,6 +1041,7 @@
     if (prev) {
       var prevLink = make("a", "pager__prev");
       prevLink.href = chapterHref(prev.id);
+      prevLink.setAttribute("aria-label", "Previous: " + displayTitle(prev.title));
       prevLink.appendChild(make("span", "pager__label", "Previous"));
       prevLink.appendChild(make("span", "pager__title", displayTitle(prev.title)));
       pagerEl.appendChild(prevLink);
@@ -1024,6 +1052,7 @@
     if (next) {
       var nextLink = make("a", "pager__next");
       nextLink.href = chapterHref(next.id);
+      nextLink.setAttribute("aria-label", "Next: " + displayTitle(next.title));
       nextLink.appendChild(make("span", "pager__label", "Next"));
       nextLink.appendChild(make("span", "pager__title", displayTitle(next.title)));
       pagerEl.appendChild(nextLink);
@@ -1064,6 +1093,19 @@
     });
   }
 
+  function scrollActiveTocIntoView() {
+    var active = tocEl.querySelector(".toc__link.is-active");
+    var scroller = document.querySelector(".sidebar__scroller");
+    if (!active || !scroller) return;
+    window.requestAnimationFrame(function () {
+      var rect = active.getBoundingClientRect();
+      var box = scroller.getBoundingClientRect();
+      if (rect.top >= box.top && rect.bottom <= box.bottom) return;
+      var delta = rect.top - box.top - (box.height - rect.height) / 2;
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    });
+  }
+
   function initRules() {
     buildToc();
     initTocScroll();
@@ -1074,6 +1116,7 @@
     if (chapter) {
       renderRulesChapter(chapter);
       setActiveChapter(id);
+      scrollActiveTocIntoView();
     } else {
       renderRulesIndex();
       setActiveChapter("");
@@ -1218,6 +1261,8 @@
     if (!archetype) {
       chapterEl.appendChild(pageHeader("Not found", "That archetype is not in the Blackout.",
         "Return to the archetype index to choose another path."));
+      chapterEl.appendChild(el("a", "button", "Browse all archetypes", link("archetypes/index.html")));
+      document.title = "Archetype not found — Welcome to the Blackout";
       return;
     }
     var list = BOOK.archetypes || [];
@@ -1603,6 +1648,8 @@
     if (!monster) {
       chapterEl.appendChild(pageHeader("Not found", "That creature is not in the bestiary.",
         "Return to the bestiary index to browse every stat block."));
+      chapterEl.appendChild(el("a", "button", "Browse all creatures", link("bestiary.html")));
+      document.title = "Creature not found — Welcome to the Blackout";
       return;
     }
     buildBestiaryEntry(monster, { back: true, pager: true, showBestiaryLink: false });
@@ -1865,6 +1912,29 @@
     });
     var armorBonusInput = sheetInput("armorBonus", "hidden", "0", "0");
     form.appendChild(armorBonusInput);
+
+    var armorOptionSignature = "";
+    function refreshArmorSelect() {
+      if (!RULES || !form.elements.armor) return;
+      var select = form.elements.armor;
+      var options = [{ value: "0", label: "None" }].concat(RULES.armorOptions(currentSelection()));
+      if (!options.length) return;
+      var signature = options.map(function (option) {
+        return option.value + ":" + option.label;
+      }).join("|");
+      if (signature === armorOptionSignature) return;
+      var current = select.value;
+      select.replaceChildren();
+      options.forEach(function (option) {
+        var node = make("option", "", option.label);
+        node.value = option.value;
+        select.appendChild(node);
+      });
+      select.value = options.some(function (option) {
+        return option.value === current;
+      }) ? current : options[0].value;
+      armorOptionSignature = signature;
+    }
 
     var fatigueMaxInput = sheetInput("fatigueMax", "hidden", "8", "8");
     fatigueMaxInput.classList.add("play-live-input");
@@ -2635,6 +2705,7 @@
     }
 
     function renderDerived() {
+      refreshArmorSelect();
       syncIdentityDisplay();
       syncAttributeButtons();
       syncExhaustion();
@@ -2926,9 +2997,15 @@
           host.appendChild(strikeLine);
           return;
         }
-        var limit = Number((row.querySelector('[data-field="limit"]') || {}).value);
+        var limitValue = (row.querySelector('[data-field="limit"]') || {}).value;
         var type = row.dataset.ammoType || "";
-        if (!type || !isFinite(limit) || limit <= 0) {
+        var variableLimit = /^\s*\*\s*$/.test(String(limitValue || ""));
+        var limit = Number(limitValue);
+        if (!type && variableLimit) {
+          // Built-in weapons such as the Junker's S.H.I.T. carry BLS shots and use no Mags.
+          limit = Math.max(1, Math.floor(attrValue("BLS")));
+        }
+        if ((!type && !variableLimit) || !isFinite(limit) || limit <= 0) {
           host.hidden = true;
           return;
         }
@@ -2937,9 +3014,9 @@
         var stock = Number(mags[type]) || 0;
         if (!stock && type !== "Archery") stock = Number(mags.Relevant) || 0;
         var line = make("div", "weapon-ammo-line");
+        var ammoLabel = type === "Archery" ? "Quiver" : (type || weapon.name || "Shots");
         line.appendChild(make("span", "play-ammo-status",
-          shots + "/" + limit + " · " + (type === "Archery" ? "Quiver" : type) +
-          " " + stock));
+          shots + "/" + limit + " · " + ammoLabel + (type ? " " + stock : "")));
         var fire = make("button", "button button--tiny", "Fire");
         fire.type = "button";
         fire.disabled = shots >= limit;
@@ -2952,13 +3029,17 @@
         });
         var reload = make("button", "button button--tiny button--ghost", "Reload");
         reload.type = "button";
-        reload.disabled = type !== "Archery" && !(Number(mags[type]) > 0) &&
-          !(Number(mags.Relevant) > 0);
+        reload.disabled = type && type !== "Archery"
+          ? !(Number(mags[type]) > 0) && !(Number(mags.Relevant) > 0)
+          : false;
         reload.title = type === "Archery"
           ? "Archery reloads immediately after attacking; reset the shot counter."
-          : "Consume one " + type + " Mag and reset the Limit.";
+          : type
+            ? "Consume one " + type + " Mag and reset the Limit."
+            : (weapon.name || "Built-in") + " reloads at the end of a Rest, or by spending up to 4 Junk " +
+              "during a Reload Action; reset the shot counter.";
         reload.addEventListener("click", function () {
-          if (type !== "Archery") {
+          if (type && type !== "Archery") {
             if (Number(mags[type]) > 0) {
               mags[type] -= 1;
             } else if (Number(mags.Relevant) > 0) {
@@ -3236,6 +3317,7 @@
         applyRulesContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), entry);
         syncBuiltInWeapons();
         if (entry && form.elements.armorBonus) {
+          refreshArmorSelect();
           var armorOption = RULES.normalizedArmor(currentSelection(), form.elements.armor.value);
           if (armorOption) {
             form.elements.armor.value = armorOption.value;
@@ -4355,8 +4437,24 @@
           var importedArchetype = RULES.getArchetype(value);
           if (importedArchetype && importedArchetype.slug) value = importedArchetype.slug;
         }
+        if (input.name === "reason" && value && RULES) {
+          var importedReason = RULES.getReason(value);
+          if (importedReason && importedReason.name) value = importedReason.name;
+        }
+        if ((input.name === "mutation" || input.name === "origin") && value && RULES) {
+          var importedEntry = input.name === "mutation"
+            ? RULES.getMutation(value)
+            : RULES.getOrigin(value);
+          if (importedEntry && importedEntry.name) value = importedEntry.name;
+        }
         if (value !== undefined && value !== null) input.value = value;
       });
+      if (form.elements.renown && !form.elements.renown.value) {
+        form.elements.renown.value = "0";
+      }
+      if (form.elements.bagBonus && !form.elements.bagBonus.value) {
+        form.elements.bagBonus.value = "0";
+      }
       applyWeapons(Array.isArray(data.weapons) ? data.weapons : []);
       var importedStructuredInventory = Array.isArray(data.inventoryItems);
       inventoryItems = (Array.isArray(data.inventoryItems) ? data.inventoryItems : [])
@@ -4790,6 +4888,8 @@
     clearButton.addEventListener("click", function () {
       if (!window.confirm("Clear this sheet? Export first if you want to keep it.")) return;
       form.reset();
+      if (renownInput) renownInput.value = "0";
+      if (bagBonusInput) bagBonusInput.value = "0";
       inventoryItems = [];
       mags = {};
       traitsTaken = [];
@@ -4832,6 +4932,7 @@
       applyArchetype();
       updateFatigue();
       updateArchetypeReference();
+      refreshStructuredAbilities();
       setStatus("Started from " + selected.name + ".", "");
     } else {
       updateArchetypeReference();
@@ -6542,6 +6643,8 @@
       }
 
       form.reset();
+      if (renownInput) renownInput.value = "0";
+      if (bagBonusInput) bagBonusInput.value = "0";
       autoText = {};
       autoSkillDeltas = {};
       abilityUses = {};
@@ -7650,6 +7753,13 @@
         }
       }
     }
+    function updateInspectorSummary() {
+      if (!selectedKey) return;
+      var terrain = terrainById(state.terrain[selectedKey]);
+      inspectorCoord.textContent = "Terrain: " + terrain.label +
+        (state.notes[selectedKey] ? " · Notes saved" : " · No notes yet");
+    }
+
     function updateInspector() {
       if (!selectedKey) {
         inspector.hidden = true;
@@ -7659,8 +7769,7 @@
       var pos = parseKey(selectedKey);
       var terrain = terrainById(state.terrain[selectedKey]);
       inspectorTitle.textContent = "Hex " + pos.q + "," + pos.r;
-      inspectorCoord.textContent = "Terrain: " + terrain.label +
-        (state.notes[selectedKey] ? " · Notes saved" : " · No notes yet");
+      updateInspectorSummary();
       inspectorTerrain.value = terrain.id;
       inspectorLabel.value = state.labels[selectedKey] || "";
       inspectorNotes.value = state.notes[selectedKey] || "";
@@ -7705,6 +7814,13 @@
       updateInspector();
       updateHover(key);
       renderMap();
+      if (!inspector.hidden && window.matchMedia("(max-width: 900px)").matches) {
+        // On phones the inspector sits below the map, so bring it into view.
+        inspector.scrollIntoView({
+          block: "nearest",
+          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
+        });
+      }
     }
 
     function markInspectorDirty(message) {
@@ -7724,6 +7840,7 @@
       } else {
         state.terrain[key] = activeTerrain;
       }
+      if (key === selectedKey) updateInspector();
     }
 
     function zoomAt(factor, point) {
@@ -7911,6 +8028,7 @@
       if (value) state.notes[selectedKey] = value;
       else delete state.notes[selectedKey];
       markInspectorDirty("Notes updated.");
+      updateInspectorSummary();
       updateHover(selectedKey);
     });
 
@@ -7961,17 +8079,17 @@
     randomButton.addEventListener("click", function () {
       pushHistory();
       var ids = HEX_TERRAIN.map(function (terrain) { return terrain.id; });
+      var randomized = 0;
       visibleKeys().forEach(function (key) {
         var id = ids[Math.floor(Math.random() * ids.length)];
         if (id === "wilds") delete state.terrain[key];
         else state.terrain[key] = id;
-        delete state.labels[key];
-        delete state.notes[key];
-        delete state.features[key];
+        randomized += 1;
       });
       if (selectedKey) updateInspector();
       renderMap();
-      saveState("Randomized the visible hexes.");
+      saveState("Randomized the terrain of " + randomized +
+        " visible hex" + (randomized === 1 ? "" : "es") + "; labels and notes kept.");
     });
 
     rollButton.addEventListener("click", function () {
@@ -8645,14 +8763,30 @@
     }
   }
 
+  function encounterTablePrefix(table) {
+    var prefixes = {};
+    (table && table.rows ? table.rows : []).forEach(function (row) {
+      var match = String(row.roll || "").match(/^(\d)/);
+      if (match) prefixes[match[1]] = true;
+    });
+    var keys = Object.keys(prefixes);
+    return keys.length === 1 ? Number(keys[0]) : null;
+  }
+
   function rollEncounterRow(table) {
     var spec = String((table.header && table.header[0]) || "d666").toLowerCase();
     var total;
     var display;
     if (spec.indexOf("d666") !== -1) {
-      var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
+      // Each d666 encounter table covers one hundreds band (2xx beasts, 3xx
+      // humanoids, and so on), so roll the last two dice inside that band.
+      var prefix = encounterTablePrefix(table);
+      var digits = prefix
+        ? [prefix, dice(1, 6), dice(1, 6)]
+        : [dice(1, 6), dice(1, 6), dice(1, 6)];
       total = digits[0] * 100 + digits[1] * 10 + digits[2];
-      display = "d666: " + digits.join(" · ") + " → " + total;
+      display = "d666" + (prefix ? " (" + prefix + "xx)" : "") + ": " +
+        digits.join(" · ") + " → " + total;
     } else {
       var match = spec.match(/(\d+)d(\d+)/);
       var count = match ? Number(match[1]) : 2;
@@ -9343,6 +9477,9 @@
     copyLan.type = "button";
     var lanHost = window.location.hostname;
     var localOnly = lanHost === "localhost" || lanHost === "127.0.0.1" || lanHost === "::1";
+    if (!(window.location.protocol === "file:" || localOnly)) {
+      lanLabel.textContent = "Share";
+    }
     if (window.location.protocol === "file:" || localOnly) {
       lanUrl.textContent = "use serve-lan.py";
       lanUrl.title = "Start the LAN server with python3 serve-lan.py, then open the printed Wi-Fi URL on another device.";
@@ -9537,7 +9674,16 @@
         break;
     }
     if (chapterEl) {
-      annotateGlossary(chapterEl);
+      // Glossary links belong in prose, not in the interactive tool surfaces.
+      var annotatedPages = {
+        home: true,
+        rules: true,
+        archetypes: true,
+        archetype: true,
+        bestiary: true,
+        "bestiary-entry": true
+      };
+      if (annotatedPages[PAGE]) annotateGlossary(chapterEl);
       fitPageTitle();
     }
   }
