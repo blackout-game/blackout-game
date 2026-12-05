@@ -267,7 +267,7 @@
           ".creation-panel,.section-title,.archetype-card__kicker,.archetype-card__tagline," +
           ".monster-card__kicker,.book-figure__caption," +
           ".stat-block,.stat-block__name,.stat-traits,.ability-card__name,.monster-card__name," +
-          ".archetype-card__name,.play-armor-readout," +
+          ".archetype-card__name," +
           ".bestiary-band,.bestiary-traits,.bestiary-table-wrap"
         )) {
           return NodeFilter.FILTER_REJECT;
@@ -1773,7 +1773,7 @@
 
     var media = figure("character-sheet.png", "book-figure--sheet");
     var sheetMedia = make("details", "source-details sheet-media");
-    sheetMedia.appendChild(make("summary", "", "Printable sheet"));
+    sheetMedia.appendChild(make("summary", "", "Original printable sheet"));
     if (media) sheetMedia.appendChild(media);
     sheetMedia.appendChild(make("p", "", "A clean, printable cartographer sheet you can also export as JSON below."));
 
@@ -1979,13 +1979,43 @@
     exhaustionLabel.setAttribute("role", "note");
     exhaustionLabel.setAttribute("aria-describedby", "term-tooltip");
 
+    fatigueField.classList.add("play-condition-field");
+    exhaustionField.classList.add("play-condition-field");
+
+    var stressInput = sheetInput("stress", "number", "0", "0");
+    var stressField = make("div", "field play-condition-field");
+    stressField.appendChild(make("span", "field__label", "Stress"));
+    stressField.appendChild(stressInput);
+
+    var defenseInput = sheetInput("defense", "number", "0", "0");
+    defenseInput.classList.add("play-derived-input");
+    var defenseDisplay = make("strong", "play-derived-value", "0");
+    var defenseField = make("div", "field play-condition-field");
+    defenseField.appendChild(make("span", "field__label", "Defense"));
+    defenseField.appendChild(defenseDisplay);
+    defenseField.appendChild(defenseInput);
+
+    var armorField = make("div", "field play-condition-field play-condition-field--armor");
+    armorField.appendChild(make("span", "field__label", "Armor"));
+    var armorDisplay = make("strong", "play-derived-value play-derived-value--armor", "None");
+    armorField.appendChild(armorDisplay);
+    armorField.appendChild(armorSelect);
+
+    var thresholdInput = sheetInput("threshold", "number", "0", "0");
+    thresholdInput.classList.add("play-derived-input");
+    var thresholdDisplay = make("strong", "play-derived-value", "0");
+    var thresholdField = make("div", "field play-condition-field play-condition-field--threshold");
+    thresholdField.appendChild(make("span", "field__label", "Threshold"));
+    thresholdField.appendChild(thresholdDisplay);
+    thresholdField.appendChild(thresholdInput);
+
     [
       fatigueField,
+      stressField,
       exhaustionField,
-      sheetField("Defense", sheetInput("defense", "number", "0", "0")),
-      sheetField("Armor type", armorSelect),
-      sheetField("Stress", sheetInput("stress", "number", "0", "0")),
-      sheetField("Threshold", sheetInput("threshold", "number", "0", "0"))
+      defenseField,
+      armorField,
+      thresholdField
     ].forEach(function (field) { conditionGrid.appendChild(field); });
     ["fatigue", "stress"].forEach(function (name) {
       var input = form.elements[name];
@@ -2041,6 +2071,7 @@
       input.type = "checkbox";
       input.value = skill.name;
       input.addEventListener("change", function () {
+        syncCombatTrainingDisplay();
         scheduleSave();
         refreshStructuredAbilities();
       });
@@ -2095,31 +2126,16 @@
     miscRoll.appendChild(miscRollButton);
     miscRoll.appendChild(miscRollResult);
     form.appendChild(skillsSection);
-
-    var legacyAbilitiesSection = sheetSection(form, "Abilities", [
-      sheetField("Active abilities", sheetTextarea("activeAbilities", 8,
-        "Active abilities, limits, and downtime uses")),
-      sheetField("Passive abilities", sheetTextarea("passiveAbilities", 8,
-        "Passive abilities and reminders"))
-    ]);
-    legacyAbilitiesSection.classList.add("play-reference__section");
+    syncCombatTrainingDisplay();
 
     var abilityRosterState = { ids: [], skillAbilities: {}, abilityChoices: {} };
     var abilityUses = {};
+    var rollModifier = 0;
+    var rollModeButtons = [];
     var actionState = { major: 0, minor: 0 };
     var abilityRosterSection = make("section", "sheet-section ability-roster-section play-abilities");
     var abilityHead = make("div", "play-abilities__head");
     abilityHead.appendChild(make("h2", "sheet-section__title", "Abilities"));
-    var abilityResetBar = make("div", "play-ability-resets");
-    var restResetButton = make("button", "button button--tiny button--ghost", "Rest uses");
-    restResetButton.type = "button";
-    restResetButton.title = "Reset abilities that recover on a Rest.";
-    var dayResetButton = make("button", "button button--tiny button--ghost", "New Cycle");
-    dayResetButton.type = "button";
-    dayResetButton.title = "Reset once-per-cycle and downtime abilities.";
-    abilityResetBar.appendChild(restResetButton);
-    abilityResetBar.appendChild(dayResetButton);
-    abilityHead.appendChild(abilityResetBar);
     abilityRosterSection.appendChild(abilityHead);
     var abilityRosterEl = make("div", "ability-roster");
     abilityRosterSection.appendChild(abilityRosterEl);
@@ -2154,13 +2170,6 @@
     weaponsSection.appendChild(addWeaponDetails);
     form.appendChild(weaponsSection);
 
-    var legacyGearSection = sheetSection(form, "Inventory notes", [
-      sheetField("Rations", sheetTextarea("rations", 2, "Food, water, and consumption")),
-      sheetField("Inventory", sheetTextarea("inventory", 4, "Medicines, batteries, tools, loot")),
-      sheetField("Junk", sheetTextarea("junk", 2, "Scrap and trade goods"))
-    ]);
-    legacyGearSection.classList.add("play-reference__section");
-
     var inventoryItems = [];
     var mags = {};
     var traitsTaken = [];
@@ -2170,6 +2179,10 @@
     gearHead.appendChild(make("h2", "sheet-section__title", "Inventory"));
     var inventoryMeter = make("span", "play-inventory-meter");
     gearHead.appendChild(inventoryMeter);
+    var addInventoryButton = make("button", "button button--tiny play-add-item", "+ Add item");
+    addInventoryButton.type = "button";
+    addInventoryButton.title = "Add an item, weapon, Mag, or Ration to the inventory.";
+    gearHead.appendChild(addInventoryButton);
     gearSection.appendChild(gearHead);
     var inventorySlots = make("div", "play-slot-grid");
     gearSection.appendChild(inventorySlots);
@@ -2192,9 +2205,6 @@
     inventoryManage.appendChild(bagBonusRow);
     var inventoryList = make("div", "play-inventory-list");
     inventoryManage.appendChild(inventoryList);
-    var addInventoryButton = make("button", "button button--tiny button--ghost", "Add item");
-    addInventoryButton.type = "button";
-    inventoryManage.appendChild(addInventoryButton);
     var magsHead = make("div", "play-mags__head");
     magsHead.appendChild(make("span", "play-mags__title", "Mags"));
     var magTypeSelect = make("select", "input play-mag-type");
@@ -2212,11 +2222,6 @@
     inventoryManage.appendChild(magsList);
     gearSection.classList.add("play-gear", "play-gear--structured");
 
-    var traitsSection = sheetSection(form, "Traits", [
-      sheetField("Traits", sheetTextarea("traits", 5, "Traits granted by your origin or mutation"))
-    ]);
-    traitsSection.classList.add("play-reference__section");
-
     var notesSection = make("section", "sheet-section play-notes");
     notesSection.appendChild(make("h2", "sheet-section__title", "Notes"));
     notesSection.appendChild(sheetTextarea("notes", 5, "Debts, wounds, promises"));
@@ -2230,7 +2235,7 @@
     redoButton.type = "button";
     redoButton.disabled = true;
     redoButton.title = "Redo the last undone change (Ctrl/Cmd+Shift+Z)";
-    var newCharacterButton = make("button", "button button--tiny button--ghost", "New");
+    var newCharacterButton = make("button", "button button--tiny button--ghost", "New cartographer");
     newCharacterButton.type = "button";
     var editButton = make("button", "button button--tiny button--ghost", "Edit");
     editButton.type = "button";
@@ -2238,20 +2243,61 @@
     editButton.setAttribute("aria-pressed", "false");
     var saveButton = make("button", "button button--tiny", "Save");
     saveButton.type = "button";
-    var exportButton = make("button", "button button--tiny button--ghost", "Export");
+    var exportButton = make("button", "button button--tiny button--ghost", "Export JSON");
     exportButton.type = "button";
-    var importLabel = make("label", "button button--tiny button--ghost", "Import");
+    var importLabel = make("label", "button button--tiny button--ghost", "Import JSON");
+    importLabel.tabIndex = 0;
+    importLabel.setAttribute("role", "button");
     var importInput = sheetInput("import", "file");
     importInput.accept = "application/json,.json";
     importInput.hidden = true;
     importLabel.appendChild(importInput);
+    importLabel.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      importInput.click();
+    });
     var printButton = make("button", "button button--tiny button--ghost", "Print");
     printButton.type = "button";
     printButton.setAttribute("data-print", "");
-    var clearButton = make("button", "button button--tiny button--danger", "Clear");
+    printButton.addEventListener("click", function () { window.print(); });
+    var resetUsesButton = make("button", "button button--tiny button--ghost", "Reset ability uses");
+    resetUsesButton.type = "button";
+    resetUsesButton.title = "Reset Rest and cycle ability counters without changing Fatigue or Stress.";
+    var clearButton = make("button", "button button--tiny button--danger", "Clear sheet");
     clearButton.type = "button";
-    [undoButton, redoButton, newCharacterButton, editButton, saveButton, exportButton,
-      importLabel, printButton, clearButton]
+
+    var moreMenu = make("details", "play-more");
+    var moreSummary = make("summary", "play-more__summary", "⋯");
+    moreSummary.setAttribute("aria-label", "More sheet actions");
+    moreSummary.title = "More sheet actions";
+    moreMenu.appendChild(moreSummary);
+    var moreList = make("div", "play-more__list");
+    [newCharacterButton, exportButton, importLabel, printButton, resetUsesButton, clearButton]
+      .forEach(function (button) {
+        button.classList.add("play-more__item");
+        moreList.appendChild(button);
+      });
+    moreMenu.appendChild(moreList);
+    moreMenu.addEventListener("click", function (event) {
+      if (event.target.closest("button")) moreMenu.open = false;
+    });
+    moreMenu.addEventListener("toggle", function () {
+      if (!moreMenu.open) return;
+      window.requestAnimationFrame(function () {
+        var first = moreList.querySelector("button, label");
+        if (first) first.focus();
+      });
+    });
+    moreMenu.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        moreMenu.open = false;
+        moreSummary.focus();
+      }
+    });
+
+    [undoButton, redoButton, editButton, saveButton, moreMenu]
       .forEach(function (button) {
         toolbarActions.appendChild(button);
       });
@@ -2289,23 +2335,40 @@
       recordHistory();
     });
     renownInput.addEventListener("input", renderTraits);
-    var renownTraitsButton = make("button", "button button--tiny button--ghost play-renown__traits", "Traits");
-    renownTraitsButton.type = "button";
-    renownTraitsButton.title = "Spend Renown on a Trait during a Safe Zone Downtime.";
-    renownTraitsButton.addEventListener("click", openTraitDialog);
     renownField.appendChild(renownMinus);
     renownField.appendChild(renownInput);
     renownField.appendChild(renownPlus);
-    renownField.appendChild(renownTraitsButton);
     statsMeta.appendChild(renownField);
-    var armorReadout = make("span", "play-armor-readout");
-    statsMeta.appendChild(armorReadout);
-    var attributeRollResult = make("span", "play-attribute-result", "Roll a stat");
+
+    var rollMode = make("div", "play-roll-mode");
+    rollMode.setAttribute("role", "group");
+    rollMode.setAttribute("aria-label", "Roll modifier");
+    rollMode.appendChild(make("span", "play-roll-mode__label", "Roll"));
+    [
+      [-1, "Difficulty", "Remove one d6 from the next check or Strike."],
+      [0, "Normal", "Roll the normal pool."],
+      [1, "Ease", "Add one d6 to the next check or Strike."]
+    ].forEach(function (entry) {
+      var button = make("button", "play-roll-mode__button", entry[1]);
+      button.type = "button";
+      button.dataset.modifier = String(entry[0]);
+      button.title = entry[2];
+      button.setAttribute("aria-label", entry[1] + " roll: " + entry[2]);
+      button.addEventListener("click", function () {
+        setRollModifier(Number(button.dataset.modifier));
+      });
+      rollModeButtons.push(button);
+      rollMode.appendChild(button);
+    });
+    statsMeta.appendChild(rollMode);
+
+    var attributeRollResult = make("span", "play-attribute-result", "Choose a stat to roll");
     attributeRollResult.setAttribute("aria-live", "polite");
-    attributeRollResult.title = "Click a BOD, AGL, SOL, WIT, MEL, or BLS button to roll.";
+    attributeRollResult.title = "Choose Difficulty or Ease, then click BOD, AGL, SOL, WIT, MEL, or BLS.";
     statsMeta.appendChild(attributeRollResult);
     statsHead.appendChild(statsMeta);
     statsWrap.appendChild(statsHead);
+    setRollModifier(0);
     var statsGrid = make("div", "play-stats__grid");
     statsGrid.appendChild(attributesSection);
     statsGrid.appendChild(conditionSection);
@@ -2377,7 +2440,6 @@
     var traitsPanel = make("section", "sheet-section play-traits");
     var traitsHead = make("div", "play-traits__head");
     traitsHead.appendChild(make("h2", "sheet-section__title", "Traits"));
-    traitsHead.appendChild(make("span", "chip", "Renown"));
     traitsPanel.appendChild(traitsHead);
     var traitStatus = make("p", "play-traits__status");
     traitStatus.setAttribute("aria-live", "polite");
@@ -2411,9 +2473,9 @@
 
     var referenceDetails = make("details", "play-reference");
     referenceDetails.appendChild(make("summary", "play-reference__summary",
-      "Reference, notes & full text"));
+      "Reference, derived & printable"));
     var referenceBody = make("div", "play-reference__body");
-    [legacyAbilitiesSection, legacyGearSection, traitsSection, reference, derivedPanel, sheetMedia]
+    [reference, derivedPanel, sheetMedia]
       .forEach(function (section) {
         referenceBody.appendChild(section);
       });
@@ -2442,14 +2504,56 @@
       return { dice: rolls, successes: successes, crits: crits };
     }
 
+    function modifierName(modifier) {
+      if (modifier > 0) return "Ease +1d6";
+      if (modifier < 0) return "Difficulty −1d6";
+      return "Normal";
+    }
+
+    function poolWithModifier(base, modifier) {
+      return Math.max(0, Math.min(20, Math.floor(Number(base) || 0) + (Number(modifier) || 0)));
+    }
+
+    function setRollModifier(value) {
+      rollModifier = value > 0 ? 1 : value < 0 ? -1 : 0;
+      rollModeButtons.forEach(function (button) {
+        var active = Number(button.dataset.modifier) === rollModifier;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      if (attributeRollResult) {
+        attributeRollResult.textContent = rollModifier
+          ? modifierName(rollModifier) + " armed — choose a stat or Strike"
+          : "Choose a stat to roll";
+        attributeRollResult.title = rollModifier
+          ? modifierName(rollModifier) + " applies to the next attribute roll or melee Strike, then resets."
+          : "Choose Difficulty or Ease, then click BOD, AGL, SOL, WIT, MEL, or BLS.";
+      }
+    }
+
+    function consumeRollModifier() {
+      var modifier = rollModifier;
+      if (modifier) setRollModifier(0);
+      return modifier;
+    }
+
     function rollAttribute(key) {
-      var pool = attrValue(key);
+      var base = Math.max(0, Math.floor(attrValue(key)));
+      var modifier = consumeRollModifier();
+      var pool = poolWithModifier(base, modifier);
       var rolled = rollPool(pool);
       if (!attributeRollResult) return;
-      attributeRollResult.textContent = "Result: " + key + " " + pool + "d6 → " +
-        rolled.dice.join(" ") + " · " + rolled.successes + " success, " +
-        rolled.crits + " crit.";
-      attributeRollResult.title = attributeRollResult.textContent;
+      var text = key + " " + base + "d6";
+      if (modifier > 0) text += " +1d6 Ease";
+      else if (modifier < 0) text += " −1d6 Difficulty";
+      text += " → " + pool + "d6";
+      text += pool
+        ? " → " + rolled.dice.join(" ") + " · " + rolled.successes + " success" +
+          (rolled.successes === 1 ? "" : "es") + ", " + rolled.crits + " crit" +
+          (rolled.crits === 1 ? "" : "s") + "."
+        : " · no dice — 0 successes.";
+      attributeRollResult.textContent = text;
+      attributeRollResult.title = text;
     }
 
     function identityDisplayValue(input) {
@@ -2469,6 +2573,16 @@
         entry.display.textContent = value;
         entry.display.title = value === "—" ? "" : value;
       });
+      syncOriginVisibility();
+    }
+
+    function syncOriginVisibility() {
+      if (!originSelect) return;
+      var field = originSelect.closest(".field");
+      if (!field) return;
+      var mutation = RULES ? RULES.getMutation(mutationSelect.value) : null;
+      var skip = !!(mutation && mutation.rules && mutation.rules.skipsOrigin);
+      field.hidden = skip;
     }
 
     function syncAttributeButtons() {
@@ -2588,15 +2702,41 @@
     function renderTraits() {
       if (!traitsList) return;
       traitsList.replaceChildren();
-      if (!traitsTaken.length) {
-        traitsList.appendChild(make("p", "play-empty", "No Traits unlocked."));
-      } else {
-        traitsTaken.forEach(function (taken) {
-          var item = make("div", "play-trait");
-          item.appendChild(make("span", "play-trait__name", taken.name));
-          item.appendChild(make("span", "play-trait__cost", taken.cost + " Renown"));
-          traitsList.appendChild(item);
+      var sourceTraits = [];
+      if (RULES) {
+        [
+          ["Mutation", RULES.getMutation(mutationSelect.value)],
+          ["Origin", RULES.getOrigin(originSelect.value)]
+        ].forEach(function (source) {
+          var entry = source[1];
+          (entry && entry.traits ? entry.traits : []).forEach(function (trait) {
+            var name = typeof trait === "string" ? trait : (trait && trait.name);
+            if (name) sourceTraits.push({ name: name, source: source[0] });
+          });
         });
+      }
+      if (!traitsTaken.length && !sourceTraits.length) {
+        traitsList.appendChild(make("p", "play-empty", "No Traits unlocked."));
+      }
+      traitsTaken.forEach(function (taken) {
+        var item = make("div", "play-trait");
+        item.appendChild(make("span", "play-trait__name", taken.name));
+        item.appendChild(make("span", "play-trait__cost", taken.cost + " Renown"));
+        traitsList.appendChild(item);
+      });
+      if (sourceTraits.length) {
+        var sourceBlock = make("details", "play-traits__source");
+        sourceBlock.appendChild(make("summary", "play-traits__source-title",
+          "Source traits · " + sourceTraits.length));
+        var sourceList = make("div", "play-traits__source-list");
+        sourceTraits.forEach(function (trait) {
+          var row = make("div", "play-trait play-trait--source");
+          row.appendChild(make("span", "play-trait__name", trait.name));
+          row.appendChild(make("span", "play-trait__cost", trait.source));
+          sourceList.appendChild(row);
+        });
+        sourceBlock.appendChild(sourceList);
+        traitsList.appendChild(sourceBlock);
       }
       var available = Math.max(0, Number(renownInput.value) || 0);
       if (traitSpentThisDowntime) {
@@ -2710,6 +2850,7 @@
       syncAttributeButtons();
       syncExhaustion();
       renderActionTrackers();
+      renderTraits();
       var archetype = archetypeBySlug.get(archetypeSelect.value);
       var fatigue = archetypeFatigue(archetype, attrValue("BOD"));
       derivedFatigue.replaceChildren(
@@ -2725,17 +2866,25 @@
         form.elements.armor.title = "Armor adds to Defense. Medium requires BOD 1; " +
           "Heavy requires BOD 2 and always grants Difficulty on AGL rolls.";
       }
-      if (armorReadout) {
-        armorReadout.textContent = "Armor " + totalArmor;
-        armorReadout.title = armorBonus
-          ? "Total Armor " + totalArmor + " (includes +" + armorBonus + " from mutation)."
-          : "Total Armor " + totalArmor + ".";
+      if (armorDisplay) {
+        var armorOption = form.elements.armor && form.elements.armor.selectedOptions
+          ? form.elements.armor.selectedOptions[0]
+          : null;
+        armorDisplay.textContent = armorOption ? armorOption.textContent : "None";
+        armorDisplay.title = armorOption && armorOption.textContent !== "None"
+          ? armorOption.textContent + " · total Armor " + totalArmor
+          : "No body armor.";
       }
       var mutation = RULES ? RULES.getMutation(mutationSelect.value) : null;
       var poweredArmor = mutation && mutation.rules.builtInPoweredArmor;
       var heavyWithoutAgility = armorValue === 4 && !poweredArmor;
       var defense = (heavyWithoutAgility ? 0 : attrValue("AGL")) + armorValue + armorBonus;
       if (form.elements.defense) form.elements.defense.value = String(defense);
+      if (defenseDisplay) {
+        defenseDisplay.textContent = String(defense);
+        defenseDisplay.title = "AGL " + (heavyWithoutAgility ? "suppressed by heavy armor" : attrValue("AGL")) +
+          " + Armor " + totalArmor + " = " + defense + ".";
+      }
       derivedDefense.replaceChildren(
         make("span", "derived-item__label", "Defense"),
         make("strong", "derived-item__value", String(defense))
@@ -2750,6 +2899,11 @@
         : 0;
       var stress = attrValue("WIT") + attrValue("SOL") + stressBonus;
       if (form.elements.threshold) form.elements.threshold.value = String(stress);
+      if (thresholdDisplay) {
+        thresholdDisplay.textContent = String(stress);
+        thresholdDisplay.title = "WIT " + attrValue("WIT") + " + SOL " + attrValue("SOL") +
+          (stressBonus ? " + Origin " + stressBonus : "") + " = " + stress + ".";
+      }
       derivedStress.replaceChildren(
         make("span", "derived-item__label", "Stress threshold"),
         make("strong", "derived-item__value", String(stress))
@@ -2947,7 +3101,9 @@
     }
 
     function rollWeaponStrike(weapon) {
-      var pool = Math.max(0, Math.floor(attrValue("MEL")));
+      var base = Math.max(0, Math.floor(attrValue("MEL")));
+      var modifier = consumeRollModifier();
+      var pool = poolWithModifier(base, modifier);
       var rolled = rollPool(pool);
       var attributes = currentAttributes();
       var damage = RULES
@@ -2957,8 +3113,12 @@
         ? Number(damage.hits)
         : null;
       var hits = maxHits === null ? rolled.successes : Math.min(rolled.successes, maxHits);
-      var text = "MEL " + pool + "d6 → " + rolled.dice.join(" ") + " · " +
-        hits + " Hit" + (hits === 1 ? "" : "s");
+      var text = "MEL " + base + "d6";
+      if (modifier > 0) text += " +1d6 Ease";
+      else if (modifier < 0) text += " −1d6 Difficulty";
+      text += " → " + pool + "d6";
+      text += pool ? " → " + rolled.dice.join(" ") : " (no dice)";
+      text += " · " + hits + " Hit" + (hits === 1 ? "" : "s");
       if (maxHits !== null) text += " (max " + maxHits + ")";
       if (rolled.crits) {
         text += " · " + rolled.crits + " crit" + (rolled.crits === 1 ? "" : "s");
@@ -2984,7 +3144,10 @@
           strike.type = "button";
           strike.title = "Roll a melee attack: MEL d6 pool; 4–6 = Hit, 6 = crit. " +
             "Hits are capped by the weapon's maximum Hits; damage uses your current attributes.";
-          var result = make("span", "weapon-strike-result", "MEL " + attrValue("MEL") + "d6");
+          var strikeTitle = "MEL " + attrValue("MEL") + "d6";
+          if (rollModifier > 0) strikeTitle += " +1d6 Ease";
+          else if (rollModifier < 0) strikeTitle += " −1d6 Difficulty";
+          var result = make("span", "weapon-strike-result", strikeTitle);
           result.title = result.textContent;
           strike.addEventListener("click", function () {
             var text = rollWeaponStrike(weaponFromRow(row));
@@ -3062,26 +3225,75 @@
       });
     }
 
-    var autoText = {};
     var autoSkillDeltas = {};
 
-    function autoBlock(title, lines) {
-      if (!lines || !lines.length) return "";
-      return title + "\n" + lines.map(function (line) { return "- " + line; }).join("\n");
+    function gearSlotsForLine(line) {
+      if (/^headgear\b/i.test(line) || (/\barmor\b/i.test(line) && !/unworn|spare/i.test(line))) {
+        return 0;
+      }
+      var weapon = catalog.find(function (candidate) {
+        return line.toLowerCase().indexOf(candidate.name.toLowerCase()) !== -1;
+      });
+      return weapon && RULES ? (RULES.weaponSize(weapon) === "small" ? 1 : 2) : 1;
     }
 
-    function replaceAutoText(textarea, key, block) {
-      if (!textarea) return;
-      var previous = autoText[key];
-      if (previous && textarea.value.indexOf(previous) !== -1) {
-        textarea.value = textarea.value.replace(previous, "").replace(/\n{3,}/g, "\n\n").trim();
+    function addGearLine(line) {
+      var clean = String(line || "").trim().replace(/^-\s*/, "");
+      if (!clean) return;
+      if (/starting gear/i.test(clean) || /^[A-Za-z ]+ · (active|passive)$/i.test(clean)) return;
+      if (/^mags?\s*:/i.test(clean)) {
+        var count = Number((clean.match(/(\d+)/) || [])[1]) || 0;
+        if (count) mags.Relevant = (Number(mags.Relevant) || 0) + count;
+        return;
       }
-      autoText[key] = block || "";
-      if (block && textarea.value.indexOf(block) === -1) {
-        textarea.value = textarea.value
-          ? textarea.value.replace(/\s+$/, "") + "\n\n" + block
-          : block;
+      var rationMatch = clean.match(/^(?:rations?\s*:\s*)?(\d+)\s+rations?$/i);
+      if (rationMatch) {
+        var rationTotal = Number(rationMatch[1]) || 0;
+        for (var rationIndex = 0; rationIndex < rationTotal; rationIndex += 1) {
+          inventoryItems.push({ name: "Ration", slots: 1 });
+        }
+        return;
       }
+      var magMatch = clean.match(/(\d+)\s+(?:relevant\s+)?mags?\b/i);
+      if (magMatch) {
+        if (!Object.keys(mags).length) {
+          mags.Relevant = (Number(mags.Relevant) || 0) + Number(magMatch[1]);
+        }
+        clean = clean.replace(magMatch[0], "").replace(/\band\s*$/i, "").trim();
+        if (!clean) return;
+      }
+      var weapon = catalog.find(function (candidate) {
+        return clean.toLowerCase().indexOf(candidate.name.toLowerCase()) !== -1;
+      });
+      if (weapon && collectWeapons().some(function (carried) {
+        return carried.name === weapon.name;
+      })) return;
+      if (inventoryItems.some(function (item) {
+        return String(item.name || "").toLowerCase() === clean.toLowerCase();
+      })) return;
+      inventoryItems.push({ name: clean, slots: gearSlotsForLine(clean) });
+    }
+
+    function applyGearLines(key, lines) {
+      (lines || []).forEach(addGearLine);
+    }
+
+    function migrateLegacyFields(data) {
+      if (!data) return;
+      if (form.elements.notes && !String(form.elements.notes.value || "").trim()) {
+        var legacyNotes = ["traits", "activeAbilities", "passiveAbilities"].map(function (key) {
+          return typeof data[key] === "string" ? data[key].trim() : "";
+        }).filter(Boolean).join("\n\n");
+        if (legacyNotes) form.elements.notes.value = "Legacy sheet notes\n" + legacyNotes;
+      }
+      if (inventoryItems.length) return;
+      [data.rations, data.inventory, data.junk].forEach(function (field) {
+        if (typeof field !== "string" || !field.trim()) return;
+        field.split(/\n/).forEach(function (line) {
+          addGearLine(line);
+        });
+      });
+      renderGear();
     }
 
     function parseAbilityLine(text) {
@@ -3096,19 +3308,14 @@
     }
 
     function contributionFromChapter(chapter) {
-      var result = { active: [], passive: [], traits: [], inventory: [], skills: {} };
+      var result = { inventory: [], skills: {} };
       if (!chapter) return result;
       chapter.blocks.forEach(function (block) {
         if (block.type !== "li") return;
         var text = (block.text || "").trim();
         if (!text) return;
         var ability = parseAbilityLine(text);
-        if (ability) {
-          (ability.kind === "passive" ? result.passive : result.active).push(
-            ability.name + " — " + ability.type + ": " + ability.text
-          );
-          return;
-        }
+        if (ability) return;
         var training = text.match(/rank of Training in the (.+?) skill/i);
         if (training) {
           var skill = displayTitle(training[1]);
@@ -3118,8 +3325,6 @@
         }
         if (/start with|starting|loadout|headgear|firebomb|body armor|makeshift bow|quiver|inventory/i.test(text)) {
           result.inventory.push(text);
-        } else {
-          result.traits.push(text);
         }
       });
       return result;
@@ -3138,14 +3343,7 @@
 
     function applySourceContribution(key, label, chapter) {
       var contribution = contributionFromChapter(chapter);
-      replaceAutoText(form.elements.activeAbilities, key + "Active",
-        autoBlock(label + " · Active", contribution.active));
-      replaceAutoText(form.elements.passiveAbilities, key + "Passive",
-        autoBlock(label + " · Passive", contribution.passive));
-      replaceAutoText(form.elements.traits, key + "Traits",
-        autoBlock(label, contribution.traits));
-      replaceAutoText(form.elements.inventory, key + "Inventory",
-        autoBlock(label + " · Starting gear", contribution.inventory));
+      if (key === "mutation") applyGearLines(key, contribution.inventory);
       applySkillDeltas(key, contribution.skills);
     }
 
@@ -3189,50 +3387,12 @@
       renderDerived();
     }
 
-    function ruleAbilityLine(ability, choiceMap) {
-      var text = ability.description || ability.summary || "";
-      if (ability.details && ability.details.length) {
-        text += " " + ability.details.map(function (detail) {
-          return detail.text;
-        }).join(" ");
-      }
-      var choice = choiceMap && choiceMap[ability.id];
-      if (choice && ability.options && ability.options.length) {
-        var chosen = ability.options.find(function (option) {
-          return option.id === choice ||
-            (option.name && option.name.toLowerCase() === String(choice).toLowerCase());
-        });
-        if (chosen) text = "Chosen " + chosen.displayName + ": " + chosen.text + " " + text;
-      } else if (ability.chooseAtCreation && ability.options && ability.options.length) {
-        text += " Choose one: " + ability.options.map(function (option) {
-          return option.displayName;
-        }).join(", ") + ".";
-      }
-      return (ability.displayName || ability.name) + " — " + ability.type + ": " + text;
-    }
-
-    function applyRulesContribution(key, label, entry) {
+    function applyRulesContribution(key, label, entry, includeGear) {
       if (!entry) {
-        replaceAutoText(form.elements.activeAbilities, key + "Active", "");
-        replaceAutoText(form.elements.passiveAbilities, key + "Passive", "");
-        replaceAutoText(form.elements.traits, key + "Traits", "");
-        replaceAutoText(form.elements.inventory, key + "Inventory", "");
         applySkillDeltas(key, {});
         return;
       }
-      var active = [], passive = [];
-      entry.abilities.forEach(function (ability) {
-        var line = ruleAbilityLine(ability, abilityRosterState.abilityChoices);
-        (ability.kind === "passive" ? passive : active).push(line);
-      });
-      replaceAutoText(form.elements.activeAbilities, key + "Active",
-        autoBlock(label + " · Active", active));
-      replaceAutoText(form.elements.passiveAbilities, key + "Passive",
-        autoBlock(label + " · Passive", passive));
-      replaceAutoText(form.elements.traits, key + "Traits",
-        autoBlock(label, entry.traits));
-      replaceAutoText(form.elements.inventory, key + "Inventory",
-        autoBlock(label + " · Starting gear", entry.gear));
+      if (includeGear) applyGearLines(key, entry.gear);
       var deltas = {};
       if (entry.training.skill && SKILL_NAMES.indexOf(entry.training.skill) !== -1) {
         deltas[entry.training.skill] = 1;
@@ -3240,55 +3400,12 @@
       applySkillDeltas(key, deltas);
     }
 
-    function applySkillAbilitiesToSheet() {
-      if (!RULES || !abilityRosterState.ids.length) {
-        replaceAutoText(form.elements.activeAbilities, "skillsActive", "");
-        replaceAutoText(form.elements.passiveAbilities, "skillsPassive", "");
-        return;
-      }
-      var active = [], passive = [];
-      abilityRosterState.ids.map(function (id) {
-        return RULES.getAbility(id);
-      }).filter(function (ability) {
-        return ability && ability.category === "skill";
-      }).forEach(function (ability) {
-        var line = ruleAbilityLine(ability, abilityRosterState.abilityChoices);
-        (ability.kind === "passive" ? passive : active).push(line);
-      });
-      replaceAutoText(form.elements.activeAbilities, "skillsActive",
-        autoBlock("Skill training · Active", active));
-      replaceAutoText(form.elements.passiveAbilities, "skillsPassive",
-        autoBlock("Skill training · Passive", passive));
-    }
-
     function applyArchetype(choiceMap) {
       var archetype = RULES
         ? RULES.getArchetype(archetypeSelect.value)
         : archetypeBySlug.get(archetypeSelect.value);
-      if (!archetype) {
-        replaceAutoText(form.elements.activeAbilities, "archetypeActive", "");
-        replaceAutoText(form.elements.passiveAbilities, "archetypePassive", "");
-        replaceAutoText(form.elements.traits, "archetypeTraits", "");
-        return;
-      }
+      if (!archetype) return;
       applySuggestedArray(archetype.suggestedArray, archetype.keyStats);
-      var active = [], passive = [];
-      archetype.abilities.forEach(function (ability) {
-        var line = ruleAbilityLine(ability, choiceMap || abilityRosterState.abilityChoices);
-        (ability.kind === "passive" ? passive : active).push(line);
-      });
-      replaceAutoText(form.elements.activeAbilities, "archetypeActive",
-        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)) +
-          " · Active", active));
-      replaceAutoText(form.elements.passiveAbilities, "archetypePassive",
-        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)) +
-          " · Passive", passive));
-      var traits = [];
-      if (archetype.keyStats && archetype.keyStats.length) traits.push("Key Stat: " + archetype.keyStats.join(" / "));
-      if (archetype.suggestedArray) traits.push("Suggested Array: " + archetype.suggestedArray);
-      if (archetype.training) traits.push("Training: " + archetype.training);
-      replaceAutoText(form.elements.traits, "archetypeTraits",
-        autoBlock("Archetype · " + (archetype.displayName || displayTitle(archetype.name)), traits));
       if (RULES) {
         var combat = RULES.combatTrainingFor(currentSelection());
         if (combat.mode === "fixed") {
@@ -3304,7 +3421,7 @@
     function applyOrigin() {
       if (RULES) {
         applyRulesContribution("origin", "Origin · " + (originSelect.value || "None"),
-          RULES.getOrigin(originSelect.value));
+          RULES.getOrigin(originSelect.value), false);
         return;
       }
       var chapter = findGroupChapter("origins", originSelect.value);
@@ -3314,7 +3431,12 @@
     function applyMutation() {
       if (RULES) {
         var entry = RULES.getMutation(mutationSelect.value);
-        applyRulesContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), entry);
+        if (entry && entry.rules && entry.rules.skipsOrigin && originSelect.value) {
+          originSelect.value = "";
+          applyRulesContribution("origin", "Origin · None", null);
+        }
+        applyRulesContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), entry, true);
+        syncOriginVisibility();
         syncBuiltInWeapons();
         if (entry && form.elements.armorBonus) {
           refreshArmorSelect();
@@ -3344,13 +3466,16 @@
     }
 
     function refreshSkillLocks() {
+      var editing = body.classList.contains("is-editing");
       skillList.querySelectorAll(".skill-row").forEach(function (row) {
         var skill = row.dataset.skill;
         var minimum = autoSkillMinimum(skill);
         var minus = row.querySelector(".skill-step");
         var rank = skillState[skill] || 0;
+        row.querySelectorAll(".skill-step").forEach(function (button) {
+          button.disabled = !editing || (button === minus && rank <= minimum);
+        });
         if (minus) {
-          minus.disabled = rank <= minimum && !body.classList.contains("is-editing");
           minus.title = minimum
             ? "Granted automatically by origin or mutation; use Edit to override."
             : "";
@@ -3385,6 +3510,14 @@
       var selected = names || [];
       combatTrainingInputs.forEach(function (input) {
         input.checked = selected.indexOf(input.value) !== -1;
+      });
+      syncCombatTrainingDisplay();
+    }
+
+    function syncCombatTrainingDisplay() {
+      combatTrainingInputs.forEach(function (input) {
+        var label = input.closest(".combat-training");
+        if (label) label.classList.toggle("is-checked", input.checked);
       });
     }
 
@@ -3543,17 +3676,21 @@
           type: "weapon",
           name: weapon.name || "Weapon",
           slots: size === "small" ? 1 : 2,
-          meta: (size === "small" ? "Small" : "Large") +
-            " weapon · " + (size === "small" ? "1 slot" : "2 slots"),
+          meta: (size === "small" ? "Small weapon · 1 slot" : "Large weapon · 2 slots"),
           row: row
         });
       });
       Object.keys(mags).forEach(function (type) {
-        for (var i = 0; i < (Number(mags[type]) || 0); i += 1) {
-          entries.push({
-            type: "mag", name: type + " Mag", slots: 1, meta: "Mag", magType: type
-          });
-        }
+        var count = Number(mags[type]) || 0;
+        if (count <= 0) return;
+        entries.push({
+          type: "mag",
+          name: type + " Mag" + (count === 1 ? "" : "s"),
+          slots: count,
+          meta: "×" + count + " · " + count + (count === 1 ? " slot" : " slots"),
+          magType: type,
+          count: count
+        });
       });
       inventoryItems.forEach(function (item, index) {
         var slots = Number(item.slots) || 0;
@@ -3568,37 +3705,57 @@
         }
       });
       inventorySlots.replaceChildren();
+      if (!entries.length) {
+        inventorySlots.appendChild(make("p", "play-empty",
+          "No gear carried. Use + Add item to add gear, a weapon, a Mag, or a Ration."));
+      }
       entries.forEach(function (entry) {
         var card = make("div", "play-slot play-slot--" + entry.type);
         var span = Math.min(4, Math.max(1, entry.slots));
-        card.style.gridColumn = "span " + span;
+        card.style.flex = "0 0 " + (span * 5.2) + "rem";
         card.title = entry.name + (entry.meta ? " · " + entry.meta : "");
-        card.appendChild(make("span", "play-slot__kind", entry.type));
+        card.appendChild(make("span", "play-slot__kind", entry.type === "mag" ? "mags" : entry.type));
         card.appendChild(make("strong", "play-slot__name", entry.name));
         if (entry.meta) card.appendChild(make("span", "play-slot__meta", entry.meta));
-        var remove = make("button", "play-slot__remove", "×");
-        remove.type = "button";
-        remove.setAttribute("aria-label", "Remove " + entry.name);
-        remove.title = "Remove " + entry.name;
-        remove.addEventListener("click", function (event) {
-          event.preventDefault();
-          event.stopPropagation();
-          removeInventoryEntry(entry);
-        });
-        card.appendChild(remove);
+        if (entry.type === "mag") {
+          var controls = make("div", "play-slot__controls");
+          var minus = make("button", "play-slot__adjust", "−");
+          minus.type = "button";
+          minus.setAttribute("aria-label", "Remove one " + entry.magType + " Mag");
+          minus.title = "Remove one " + entry.magType + " Mag";
+          minus.addEventListener("click", function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            removeInventoryEntry(entry);
+          });
+          var plus = make("button", "play-slot__adjust", "+");
+          plus.type = "button";
+          plus.setAttribute("aria-label", "Add one " + entry.magType + " Mag");
+          plus.title = "Add one " + entry.magType + " Mag";
+          plus.addEventListener("click", function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            addMags(entry.magType, 1);
+            scheduleSave();
+            recordHistory();
+          });
+          controls.appendChild(minus);
+          controls.appendChild(plus);
+          card.appendChild(controls);
+        } else if (entry.type === "item") {
+          var remove = make("button", "play-slot__remove", "×");
+          remove.type = "button";
+          remove.setAttribute("aria-label", "Remove " + entry.name);
+          remove.title = "Remove " + entry.name;
+          remove.addEventListener("click", function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            removeInventoryEntry(entry);
+          });
+          card.appendChild(remove);
+        }
         inventorySlots.appendChild(card);
       });
-      var blanks = Math.max(0, summary.capacity.slots - summary.used);
-      for (var i = 0; i < blanks; i += 1) {
-        var empty = make("div", "play-slot play-slot--empty");
-        var add = make("button", "play-slot__add", "+");
-        add.type = "button";
-        add.setAttribute("aria-label", "Add an inventory item");
-        add.title = "Add an inventory item";
-        add.addEventListener("click", openInventoryItemDialog);
-        empty.appendChild(add);
-        inventorySlots.appendChild(empty);
-      }
       inventorySlots.classList.toggle("is-over", summary.overSlots);
       inventoryOverflow.hidden = !summary.overSlots;
       inventoryOverflow.textContent = summary.overSlots
@@ -3886,49 +4043,6 @@
       updateInventoryMeter();
     }
 
-    function migrateLegacyInventory() {
-      if (inventoryItems.length) return;
-      var lines = [];
-      [form.elements.rations, form.elements.inventory, form.elements.junk].forEach(function (field) {
-        if (!field || !field.value) return;
-        field.value.split(/\n/).forEach(function (line) {
-          var clean = line.trim().replace(/^-\s*/, "");
-          if (!clean) return;
-          if (/starting gear/i.test(clean) || /^[A-Za-z ]+ · (active|passive)$/i.test(clean)) return;
-          lines.push(clean);
-        });
-      });
-      var seen = {};
-      lines.forEach(function (line) {
-        if (/^mags?\s*:/i.test(line)) {
-          var count = Number((line.match(/(\d+)/) || [])[1]) || 0;
-          if (count) mags.Relevant = (Number(mags.Relevant) || 0) + count;
-          return;
-        }
-        var magMatch = line.match(/(\d+)\s+(?:relevant\s+)?mags?\b/i);
-        if (magMatch && !/^mags?\s*:/i.test(line)) {
-          if (!Object.keys(mags).length) {
-            mags.Relevant = (Number(mags.Relevant) || 0) + Number(magMatch[1]);
-          }
-          line = line.replace(magMatch[0], "").replace(/\band\s*$/i, "").trim();
-          if (!line) return;
-        }
-        var weapon = catalog.find(function (candidate) {
-          return line.toLowerCase().indexOf(candidate.name.toLowerCase()) !== -1;
-        });
-        if (weapon && collectWeapons().some(function (carried) {
-          return carried.name === weapon.name;
-        })) return;
-        var slots = weapon ? (RULES.weaponSize(weapon) === "small" ? 1 : 2) : 1;
-        if (/^headgear\b/i.test(line) ||
-            (/\barmor\b/i.test(line) && !/unworn|spare/i.test(line))) slots = 0;
-        var key = line + "|" + slots;
-        if (seen[key]) return;
-        seen[key] = true;
-        inventoryItems.push({ name: line, slots: slots });
-      });
-    }
-
     function applyStartingMags(creationState) {
       mags = {};
       if (!RULES) return;
@@ -3954,6 +4068,12 @@
       abilityRosterEl.querySelectorAll("details[data-ability-id][open]").forEach(function (details) {
         openAbilities[details.dataset.abilityId] = true;
       });
+      var openGroups = {};
+      var seenGroups = {};
+      abilityRosterEl.querySelectorAll("details[data-group]").forEach(function (details) {
+        openGroups[details.dataset.group] = details.open;
+        seenGroups[details.dataset.group] = true;
+      });
       abilityRosterEl.replaceChildren();
       if (!RULES) {
         abilityRosterEl.appendChild(make("p", "sheet-note",
@@ -3969,9 +4089,9 @@
         return;
       }
       var typeGroups = [
-        ["passive", "Passive"],
         ["active", "Active"],
         ["actions", "Actions"],
+        ["passive", "Passive"],
         ["downtime", "Downtime"],
         ["other", "Other"]
       ];
@@ -3983,9 +4103,15 @@
             String(a.displayName || a.name).localeCompare(String(b.displayName || b.name));
         });
         if (!items.length) return;
-        var section = make("div", "ability-roster__group");
-        section.appendChild(make("h3", "ability-roster__title",
-          group[1] + " · " + items.length));
+        var section = make("details", "ability-roster__group");
+        section.dataset.group = group[0];
+        section.open = seenGroups[group[0]] ? !!openGroups[group[0]] : group[0] === "active";
+        var summary = make("summary", "ability-roster__summary");
+        summary.appendChild(make("span", "ability-roster__title", group[1]));
+        summary.appendChild(make("span", "ability-roster__count",
+          items.length + (items.length === 1 ? " ability" : " abilities")));
+        section.appendChild(summary);
+        var body = make("div", "ability-roster__items");
         items.forEach(function (ability) {
           var copy = {};
           Object.keys(ability).forEach(function (key) { copy[key] = ability[key]; });
@@ -3998,8 +4124,9 @@
           }
           var details = renderPlayAbility(copy);
           if (openAbilities[copy.id]) details.open = true;
-          section.appendChild(details);
+          body.appendChild(details);
         });
+        section.appendChild(body);
         abilityRosterEl.appendChild(section);
       });
     }
@@ -4140,18 +4267,17 @@
         (stage ? " to stage " + stage : " to none") + ". One new Trait may be unlocked.", "ok");
     }
 
-    restResetButton.addEventListener("click", function () {
-      resetAbilityUses("rest");
-      setStatus("Rest uses reset.", "ok");
+    resetUsesButton.addEventListener("click", function () {
+      resetAbilityUses("rest", true);
+      resetAbilityUses("day", true);
+      renderAbilityRoster();
+      scheduleSave();
+      recordHistory();
+      setStatus("Ability uses reset.", "ok");
     });
 
     restButton.addEventListener("click", openRestDialog);
     downtimeButton.addEventListener("click", applyDowntime);
-
-    dayResetButton.addEventListener("click", function () {
-      resetAbilityUses("day");
-      setStatus("Cycle and downtime uses reset.", "ok");
-    });
 
     function refreshStructuredAbilities() {
       if (!RULES || !abilityRosterEl) return;
@@ -4160,7 +4286,6 @@
         return ability.id;
       });
       renderAbilityRoster();
-      applySkillAbilitiesToSheet();
     }
 
     function renderWeaponTagCell(td, tags) {
@@ -4328,6 +4453,19 @@
       syncBuiltInWeapons();
     }
 
+    function pruneGearWeapons() {
+      var carried = collectWeapons().map(function (weapon) {
+        return String(weapon.name || "").toLowerCase();
+      }).filter(Boolean);
+      if (!carried.length) return;
+      inventoryItems = inventoryItems.filter(function (item) {
+        var name = String(item.name || "").toLowerCase();
+        return !carried.some(function (weaponName) {
+          return name.indexOf(weaponName) === 0;
+        });
+      });
+    }
+
     addWeaponButton.addEventListener("click", function () {
       var weapon = catalog[Number(catalogSelect.value)];
       if (!weapon) return;
@@ -4425,6 +4563,7 @@
 
     function apply(data) {
       if (!data || typeof data !== "object") return false;
+      var importedArmor = data.armor;
       form.querySelectorAll(".input").forEach(function (input) {
         if (!input.name || input.name === "import") return;
         var value;
@@ -4447,8 +4586,17 @@
             : RULES.getOrigin(value);
           if (importedEntry && importedEntry.name) value = importedEntry.name;
         }
+        if (input.name === "armor") return;
         if (value !== undefined && value !== null) input.value = value;
       });
+      refreshArmorSelect();
+      if (form.elements.armor && importedArmor !== undefined && importedArmor !== null) {
+        var importedArmorOption = Array.prototype.find.call(form.elements.armor.options, function (option) {
+          return option.value === String(importedArmor) ||
+            option.textContent.trim() === String(importedArmor).trim();
+        });
+        form.elements.armor.value = importedArmorOption ? importedArmorOption.value : "0";
+      }
       if (form.elements.renown && !form.elements.renown.value) {
         form.elements.renown.value = "0";
       }
@@ -4466,6 +4614,7 @@
         }).filter(function (item) {
           return item.name || item.slots;
         });
+      pruneGearWeapons();
       mags = {};
       Object.keys(data.mags || {}).forEach(function (type) {
         var count = Number(data.mags[type]) || 0;
@@ -4525,7 +4674,9 @@
       } else {
         renderAbilityRoster();
       }
-      if (!importedStructuredInventory) migrateLegacyInventory();
+      console.log("apply-before-migrate", importedStructuredInventory, inventoryItems.length, data.inventory, data.notes);
+      if (!importedStructuredInventory || !inventoryItems.length) migrateLegacyFields(data);
+      setRollModifier(0);
       renderGear();
       updateArchetypeReference();
       renderDerived();
@@ -4666,6 +4817,7 @@
 
     function setEditing(enabled) {
       body.classList.toggle("is-editing", !!enabled);
+      setRollModifier(0);
       identitySection.querySelectorAll(".sheet-grid input,.sheet-grid select,.sheet-grid textarea")
         .forEach(function (field) {
         field.disabled = !enabled;
@@ -4679,6 +4831,13 @@
       weaponBody.querySelectorAll(".sheet-weapon-input").forEach(function (field) {
         field.disabled = !enabled;
       });
+      skillList.querySelectorAll(".skill-step").forEach(function (button) {
+        button.disabled = !enabled;
+      });
+      combatTrainingInputs.forEach(function (input) {
+        input.disabled = !enabled;
+      });
+      if (moreMenu) moreMenu.open = false;
       editButton.textContent = enabled ? "Done" : "Edit";
       editButton.setAttribute("aria-pressed", enabled ? "true" : "false");
       editButton.title = enabled
@@ -4695,6 +4854,8 @@
         });
         refreshSkillLocks();
         if (changed) refreshStructuredAbilities();
+      } else {
+        refreshSkillLocks();
       }
     }
 
@@ -4718,6 +4879,7 @@
     function enterCreationMode() {
       body.classList.remove("has-character");
       body.classList.add("is-creating");
+      setRollModifier(0);
       creationBackToSheet.hidden = !savedSheetExists();
       creationPanel.open = true;
       setEditing(true);
@@ -4883,6 +5045,7 @@
     importInput.addEventListener("change", function () {
       importCharacterFile(importInput.files && importInput.files[0]);
       importInput.value = "";
+      moreMenu.open = false;
     });
 
     clearButton.addEventListener("click", function () {
@@ -6607,19 +6770,6 @@
       container.appendChild(review);
       renderAbilityEntries(container, "Abilities", creationAbilities(),
         "No abilities selected yet.");
-
-      var createButton = make("button", "button button--large", "Create cartographer");
-      createButton.type = "button";
-      createButton.addEventListener("click", applyCreation);
-      container.appendChild(createButton);
-    }
-
-    function appendInventoryLine(line) {
-      var input = form.elements.inventory;
-      if (!input || !line || input.value.indexOf(line) !== -1) return;
-      input.value = input.value
-        ? input.value.replace(/\s+$/, "") + "\n" + line
-        : line;
     }
 
     function applyCreation() {
@@ -6645,8 +6795,8 @@
       form.reset();
       if (renownInput) renownInput.value = "0";
       if (bagBonusInput) bagBonusInput.value = "0";
-      autoText = {};
       autoSkillDeltas = {};
+      setRollModifier(0);
       abilityUses = {};
       inventoryItems = [];
       mags = {};
@@ -6676,6 +6826,7 @@
         ? unique((combat.chosen || []).concat(combat.skills || [], combat.granted || []))
         : []);
       applyWeapons(creation.weapons);
+      pruneGearWeapons();
       form.elements.armor.value = armorOption ? armorOption.value : normalizedArmor();
       form.elements.armorBonus.value = String(
         armorOption ? armorOption.bonusArmor || 0 : creation.armorBonus || 0
@@ -6693,15 +6844,11 @@
           abilityRosterState.abilityChoices[abilityId] = creation.abilityChoices[abilityId];
         });
         renderAbilityRoster();
-        applySkillAbilitiesToSheet();
       }
       applyStartingMags(creation);
-      migrateLegacyInventory();
-      if (creation.headgear) {
-        appendInventoryLine("Headgear (+1 Armor; -1 WIT in social encounters)");
-        if (!inventoryItems.some(function (item) { return /^headgear\b/i.test(item.name); })) {
-          inventoryItems.push({ name: "Headgear (+1 Armor; -1 WIT in social encounters)", slots: 0 });
-        }
+      if (creation.headgear &&
+          !inventoryItems.some(function (item) { return /^headgear\b/i.test(item.name); })) {
+        inventoryItems.push({ name: "Headgear (+1 Armor; -1 WIT in social encounters)", slots: 0 });
       }
       renderGear();
       renderTraits();

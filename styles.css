@@ -8047,3 +8047,532 @@ body.dm-dashboard #dm-notes .dm-notes-field {
     display: block !important;
   }
 }
+
+/* Character sheet consolidation pass */
+.play-identity {
+  overflow: visible;
+}
+
+.play-more {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.play-more__summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.65rem;
+  height: 1.45rem;
+  padding: 0 0.35rem;
+  color: var(--accent);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 0.22rem;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  list-style: none;
+  cursor: pointer;
+}
+
+.play-more__summary::-webkit-details-marker {
+  display: none;
+}
+
+.play-more__summary:hover,
+.play-more__summary:focus-visible,
+.play-more[open] .play-more__summary {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.play-more__list {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  right: 0;
+  z-index: 80;
+  display: grid;
+  min-width: 11rem;
+  padding: 0.25rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.28rem;
+  box-shadow: 0 0.7rem 1.6rem rgba(0, 0, 0, 0.45);
+}
+
+.play-more__item {
+  display: flex !important;
+  width: 100%;
+  justify-content: flex-start !important;
+  margin: 0 !important;
+  padding: 0.32rem 0.45rem !important;
+  border: 0 !important;
+  border-radius: 0.18rem !important;
+  text-align: left;
+}
+
+.play-more__item:hover,
+.play-more__item:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.play-more__list .play-more__item + .play-more__item {
+  border-top: 1px solid var(--line-soft) !important;
+}
+
+.play-stats__head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.25rem 0.5rem;
+}
+
+.play-stats__meta {
+  flex: 1 1 28rem;
+  justify-content: flex-end;
+  row-gap: 0.22rem;
+}
+
+.play-roll-mode {
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.22rem;
+  background: var(--panel-2);
+}
+
+.play-roll-mode__label {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.3rem;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 0.5rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.play-roll-mode__button {
+  padding: 0.16rem 0.36rem;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--line-soft);
+  font-family: var(--sans);
+  font-size: 0.56rem;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.play-roll-mode__button:hover,
+.play-roll-mode__button:focus-visible {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.play-roll-mode__button.is-active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.play-attribute-result {
+  flex: 1 1 14rem;
+  max-width: 30rem;
+  overflow: visible;
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 0.58rem;
+  line-height: 1.25;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.play-condition .sheet-grid--condition {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.32rem;
+}
+
+.play-condition .play-condition-field {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.08rem;
+  min-width: 0;
+}
+
+.play-condition-field--armor,
+.play-condition-field--threshold {
+  grid-column: span 2;
+}
+
+.play-derived-input {
+  display: none !important;
+}
+
+.play-derived-value {
+  display: block;
+  min-height: 1.1rem;
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.play-condition-field--armor .play-derived-value {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.is-editing .play-condition-field--armor .play-derived-value--armor {
+  display: none;
+}
+
+body.has-character:not(.is-editing) .play-condition-field--armor select {
+  display: none;
+}
+
+.play-condition-field--armor .input {
+  width: 100%;
+}
+
+body.has-character:not(.is-editing) .play-skills .skill-row .skill-step {
+  display: none;
+}
+
+body.has-character:not(.is-editing) .play-skills .skill-rank {
+  margin-left: auto;
+}
+
+body.has-character:not(.is-editing) .combat-training {
+  padding: 0.12rem 0.36rem;
+  background: transparent;
+  border-color: transparent;
+  cursor: default;
+}
+
+body.has-character:not(.is-editing) .combat-training input {
+  display: none;
+}
+
+body.has-character:not(.is-editing) .combat-training:not(.is-checked) {
+  display: none;
+}
+
+body.has-character:not(.is-editing) .combat-training.is-checked {
+  color: var(--ink-soft);
+  background: var(--accent-soft);
+  border-color: rgba(224, 164, 67, 0.45);
+}
+
+
+.play-gear__head {
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.play-add-item {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.play-slot-grid {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 0.18rem;
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
+}
+
+.play-slot {
+  flex: 0 0 5.2rem;
+  min-width: 5.2rem;
+}
+
+.play-slot--weapon {
+  padding-right: 0.25rem;
+}
+
+.play-slot__controls {
+  display: inline-flex;
+  gap: 0.1rem;
+  margin-top: 0.12rem;
+}
+
+.play-slot__adjust {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 0.15rem;
+  font-family: var(--sans);
+  font-size: 0.7rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.play-slot__adjust:hover,
+.play-slot__adjust:focus-visible {
+  color: var(--accent-strong);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.play-abilities .ability-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.play-abilities .ability-roster__group {
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 0.24rem;
+  background: rgba(12, 13, 15, 0.22);
+}
+
+.play-abilities .ability-roster__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.24rem 0.4rem;
+  color: var(--ink);
+  background: var(--panel-2);
+  font-family: var(--sans);
+  font-size: 0.62rem;
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+
+.play-abilities .ability-roster__summary::-webkit-details-marker {
+  display: none;
+}
+
+.play-abilities .ability-roster__summary::before {
+  content: "▸";
+  flex: 0 0 auto;
+  color: var(--accent);
+  transition: transform 120ms ease;
+}
+
+.play-abilities .ability-roster__group[open] > .ability-roster__summary::before {
+  transform: rotate(90deg);
+}
+
+.play-abilities .ability-roster__summary:hover,
+.play-abilities .ability-roster__summary:focus-visible {
+  color: var(--accent-strong);
+  outline: none;
+}
+
+.play-abilities .ability-roster__title {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: inherit;
+}
+
+.play-abilities .ability-roster__count {
+  color: var(--muted);
+  font-size: 0.52rem;
+  font-weight: 500;
+}
+
+.play-abilities .ability-roster__items {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.25rem;
+}
+
+.play-side .play-weapons {
+  overflow: visible;
+}
+
+.play-sheet {
+  grid-template-columns: minmax(15rem, 0.9fr) minmax(19rem, 1.2fr) minmax(21rem, 1fr);
+}
+
+@media (max-width: 76rem) {
+  .play-sheet {
+    grid-template-columns: minmax(14rem, 0.9fr) minmax(18rem, 1.15fr) minmax(19rem, 1fr);
+  }
+}
+
+@media (max-width: 56rem) {
+  .play-condition .sheet-grid--condition {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .play-condition-field--armor,
+  .play-condition-field--threshold {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 40rem) {
+  .play-stats__meta {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .play-roll-mode {
+    order: 3;
+  }
+
+  .play-attribute-result {
+    flex-basis: 100%;
+  }
+
+  .play-slot {
+    flex-basis: 5.6rem !important;
+    min-width: 5.6rem;
+  }
+
+  .play-gear__head {
+    align-items: center;
+  }
+
+  .play-add-item {
+    margin-left: 0;
+  }
+}
+
+@media print {
+  .play-more,
+  .play-roll-mode,
+  .play-add-item {
+    display: none !important;
+  }
+}
+
+
+.play-identity .field[hidden] {
+  display: none !important;
+}
+
+.play-misc-count {
+  flex: 0 0 2.6rem;
+  width: 2.6rem;
+  padding: 0.12rem 0.2rem;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.play-misc-count::-webkit-inner-spin-button,
+.play-misc-count::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.play-misc-type {
+  flex: 0 0 3.4rem;
+  width: 3.4rem;
+}
+
+
+@media (max-width: 56rem) {
+  .play-sheet {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40rem) {
+  .play-skills .skill-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .play-slot {
+    flex-basis: 6rem !important;
+    min-width: 6rem;
+  }
+}
+
+
+.play-condition .play-condition-field > .input {
+  flex: 0 0 auto;
+  width: 100%;
+  align-self: stretch;
+}
+
+.play-renown .button {
+  min-width: 1.2rem;
+  padding: 0 0.18rem;
+  font-size: 0.68rem;
+}
+
+@media (max-width: 40rem) {
+  .play-attribute-result {
+    order: 4;
+  }
+}
+
+
+.play-traits__source {
+  display: grid;
+  gap: 0.1rem;
+  margin-top: 0.16rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid var(--line-soft);
+}
+
+.play-traits__source-title {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 0.48rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.play-trait--source {
+  padding: 0.08rem 0.2rem;
+  background: transparent;
+  border-color: transparent;
+}
+
+
+.play-traits__source-title {
+  cursor: pointer;
+  list-style: none;
+}
+
+.play-traits__source-title::-webkit-details-marker {
+  display: none;
+}
+
+.play-traits__source-title::before {
+  content: "▸ ";
+  color: var(--accent);
+}
+
+.play-traits__source[open] > .play-traits__source-title::before {
+  content: "▾ ";
+}
+
+.play-traits__source-list {
+  display: grid;
+  gap: 0.08rem;
+  margin-top: 0.12rem;
+}
