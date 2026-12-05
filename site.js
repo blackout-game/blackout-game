@@ -1148,7 +1148,19 @@
     return source.name + " · " + range;
   }
 
+  function abilityWeaponLine(weapon) {
+    var line = make("p", "ability-weapon");
+    line.appendChild(make("strong", "ability-weapon__label", "Weapon · "));
+    line.appendChild(document.createTextNode(
+      weapon.name + " · " + (weapon.tags || "—") +
+      " · Limit " + (weapon.limit || "—") +
+      " · " + (weapon.damage || "—")
+    ));
+    return line;
+  }
+
   function appendAbilityDetails(card, ability) {
+    if (ability.weapon) card.appendChild(abilityWeaponLine(ability.weapon));
     if (ability.details && ability.details.length) {
       var details = make("div", "ability-card__details");
       ability.details.forEach(function (detail) {
@@ -1659,6 +1671,10 @@
     return section;
   }
 
+  function sheetTraitCatalog() {
+    return RULES && Array.isArray(RULES.traits) ? RULES.traits : [];
+  }
+
   function weaponCatalog() {
     var sources = [
       ["melee-weapons", "MEL", "Melee"],
@@ -1849,9 +1865,53 @@
     });
     var armorBonusInput = sheetInput("armorBonus", "hidden", "0", "0");
     form.appendChild(armorBonusInput);
+
+    var fatigueMaxInput = sheetInput("fatigueMax", "hidden", "8", "8");
+    fatigueMaxInput.classList.add("play-live-input");
+    form.appendChild(fatigueMaxInput);
+    var fatigueInput = sheetInput("fatigue", "hidden", "0", "0");
+    fatigueInput.classList.add("play-live-input");
+    var fatigueField = make("div", "field play-live-field play-fatigue-field");
+    fatigueField.appendChild(make("span", "field__label", "Fatigue"));
+    var fatigueControl = make("div", "play-fatigue");
+    var fatigueUpButton = make("button", "play-fatigue__step play-fatigue__step--up", "▲");
+    fatigueUpButton.type = "button";
+    fatigueUpButton.setAttribute("aria-label", "Increase Fatigue");
+    fatigueUpButton.title = "Increase Fatigue";
+    var fatigueValue = make("span", "play-fatigue__value", "0/8");
+    fatigueValue.setAttribute("aria-live", "polite");
+    var fatigueDownButton = make("button", "play-fatigue__step play-fatigue__step--down", "▼");
+    fatigueDownButton.type = "button";
+    fatigueDownButton.setAttribute("aria-label", "Decrease Fatigue");
+    fatigueDownButton.title = "Decrease Fatigue";
+    fatigueControl.appendChild(fatigueUpButton);
+    fatigueControl.appendChild(fatigueValue);
+    fatigueControl.appendChild(fatigueDownButton);
+    fatigueField.appendChild(fatigueControl);
+    fatigueField.appendChild(fatigueInput);
+    fatigueUpButton.addEventListener("click", function () { changeFatigue(1); });
+    fatigueDownButton.addEventListener("click", function () { changeFatigue(-1); });
+
+    var exhaustionSelect = make("select", "input play-exhaustion__select");
+    exhaustionSelect.name = "exhaustion";
+    exhaustionSelect.setAttribute("aria-label", "Exhaustion stage");
+    for (var stageIndex = 0; stageIndex <= 6; stageIndex += 1) {
+      var stageOption = make("option", "", String(stageIndex));
+      stageOption.value = String(stageIndex);
+      exhaustionSelect.appendChild(stageOption);
+    }
+    exhaustionSelect.value = "0";
+    var exhaustionField = sheetField("Exhaustion", exhaustionSelect);
+    exhaustionField.classList.add("play-exhaustion-field");
+    var exhaustionLabel = exhaustionField.querySelector(".field__label");
+    exhaustionLabel.classList.add("play-exhaustion__label");
+    exhaustionLabel.tabIndex = 0;
+    exhaustionLabel.setAttribute("role", "note");
+    exhaustionLabel.setAttribute("aria-describedby", "term-tooltip");
+
     [
-      sheetField("Fatigue max", sheetInput("fatigueMax", "number", "8", "8")),
-      sheetField("Fatigue", sheetInput("fatigue", "number", "0", "0")),
+      fatigueField,
+      exhaustionField,
       sheetField("Defense", sheetInput("defense", "number", "0", "0")),
       sheetField("Armor type", armorSelect),
       sheetField("Stress", sheetInput("stress", "number", "0", "0")),
@@ -1984,9 +2044,9 @@
     var restResetButton = make("button", "button button--tiny button--ghost", "Rest uses");
     restResetButton.type = "button";
     restResetButton.title = "Reset abilities that recover on a Rest.";
-    var dayResetButton = make("button", "button button--tiny button--ghost", "New day");
+    var dayResetButton = make("button", "button button--tiny button--ghost", "New Cycle");
     dayResetButton.type = "button";
-    dayResetButton.title = "Reset daily and downtime abilities.";
+    dayResetButton.title = "Reset once-per-cycle and downtime abilities.";
     abilityResetBar.appendChild(restResetButton);
     abilityResetBar.appendChild(dayResetButton);
     abilityHead.appendChild(abilityResetBar);
@@ -2001,10 +2061,14 @@
     weaponsSection.appendChild(weaponBody);
 
     var weaponControls = make("div", "sheet-weapon-controls");
-    var catalog = weaponCatalog();
+    var catalog = RULES && RULES.loadout && RULES.loadout.catalog.length
+      ? RULES.loadout.catalog
+      : weaponCatalog();
     var catalogSelect = make("select", "input");
     catalog.forEach(function (weapon, index) {
-      var option = make("option", "", weapon.category + " · " + weapon.name + " · " + weapon.damage);
+      var option = make("option", "",
+        (weapon.builtIn ? "Built-in · " : "") +
+        weapon.category + " · " + weapon.name + " · " + weapon.damage);
       option.value = String(index);
       catalogSelect.appendChild(option);
     });
@@ -2029,6 +2093,8 @@
 
     var inventoryItems = [];
     var mags = {};
+    var traitsTaken = [];
+    var traitSpentThisDowntime = false;
     var gearSection = make("section", "sheet-section play-gear");
     var gearHead = make("div", "play-gear__head");
     gearHead.appendChild(make("h2", "sheet-section__title", "Inventory"));
@@ -2077,7 +2143,7 @@
     gearSection.classList.add("play-gear", "play-gear--structured");
 
     var traitsSection = sheetSection(form, "Traits", [
-      sheetField("Traits", sheetTextarea("traits", 5, "Traits from origin, mutation, or Renown"))
+      sheetField("Traits", sheetTextarea("traits", 5, "Traits granted by your origin or mutation"))
     ]);
     traitsSection.classList.add("play-reference__section");
 
@@ -2128,30 +2194,39 @@
     renownField.appendChild(make("span", "play-renown__label", "Renown"));
     var renownMinus = make("button", "button button--tiny skill-step", "−");
     renownMinus.type = "button";
-    renownMinus.setAttribute("aria-label", "Spend one Renown");
+    renownMinus.setAttribute("aria-label", "Decrease Renown by one");
     var renownInput = sheetInput("renown", "number", "0", "0");
     renownInput.className = "input play-renown__input";
     renownInput.min = "0";
     renownInput.step = "1";
     renownInput.title = "Renown is earned from sessions, objectives, and enemies. " +
-      "Spend it on Traits in a Safe Zone during Downtime; one Trait per Downtime.";
+      "Spend it on Traits in a Safe Zone during Downtime. Each Trait lists its " +
+      "Renown cost and prerequisites; only one Trait can be unlocked per Downtime.";
     renownInput.setAttribute("aria-label", "Renown available");
     var renownPlus = make("button", "button button--tiny skill-step", "+");
     renownPlus.type = "button";
-    renownPlus.setAttribute("aria-label", "Gain one Renown");
+    renownPlus.setAttribute("aria-label", "Increase Renown by one");
     renownMinus.addEventListener("click", function () {
       renownInput.value = String(Math.max(0, (Number(renownInput.value) || 0) - 1));
+      renderTraits();
       scheduleSave();
       recordHistory();
     });
     renownPlus.addEventListener("click", function () {
       renownInput.value = String(Math.max(0, (Number(renownInput.value) || 0) + 1));
+      renderTraits();
       scheduleSave();
       recordHistory();
     });
+    renownInput.addEventListener("input", renderTraits);
+    var renownTraitsButton = make("button", "button button--tiny button--ghost play-renown__traits", "Traits");
+    renownTraitsButton.type = "button";
+    renownTraitsButton.title = "Spend Renown on a Trait during a Safe Zone Downtime.";
+    renownTraitsButton.addEventListener("click", openTraitDialog);
     renownField.appendChild(renownMinus);
     renownField.appendChild(renownInput);
     renownField.appendChild(renownPlus);
+    renownField.appendChild(renownTraitsButton);
     statsMeta.appendChild(renownField);
     var armorReadout = make("span", "play-armor-readout");
     statsMeta.appendChild(armorReadout);
@@ -2184,7 +2259,13 @@
       actionBar.appendChild(group);
       actionTrackers[entry[0]] = { pips: pips, count: count, max: entry[2] };
     });
-    var resetTurnButton = make("button", "button button--tiny button--ghost", "Reset turn");
+    var restButton = make("button", "button button--tiny", "Rest");
+    restButton.type = "button";
+    restButton.title = "Rest: spend 1 Ration, recover 3 + BOD Fatigue per hour, and lose 1 Stress per hour.";
+    var downtimeButton = make("button", "button button--tiny button--ghost", "Downtime");
+    downtimeButton.type = "button";
+    downtimeButton.title = "Complete a Safe Zone Downtime: restore maximum Fatigue, clear Stress, reduce exhaustion by one stage, reset once-per-cycle abilities, and allow one new Trait.";
+    var resetTurnButton = make("button", "button button--tiny button--ghost", "Reset Turn");
     resetTurnButton.type = "button";
     resetTurnButton.title = "Clear used Major and Minor Actions.";
     resetTurnButton.addEventListener("click", function () {
@@ -2194,39 +2275,14 @@
       recordHistory();
       setStatus("Turn actions reset.", "ok");
     });
-    actionBar.appendChild(resetTurnButton);
+    var turnActions = make("div", "play-turn__actions");
+    turnActions.appendChild(restButton);
+    turnActions.appendChild(downtimeButton);
+    turnActions.appendChild(resetTurnButton);
+    actionBar.appendChild(turnActions);
     statsWrap.appendChild(actionBar);
 
     var playTools = make("div", "play-table-tools");
-    var exhaustionGroup = make("span", "play-exhaustion");
-    var exhaustionLabel = make("label", "play-exhaustion__label", "Exhaustion");
-    var exhaustionSelect = make("select", "input play-exhaustion__select");
-    exhaustionSelect.name = "exhaustion";
-    exhaustionSelect.setAttribute("aria-label", "Exhaustion stage");
-    for (var stageIndex = 0; stageIndex <= 6; stageIndex += 1) {
-      var stageOption = make("option", "", String(stageIndex));
-      stageOption.value = String(stageIndex);
-      exhaustionSelect.appendChild(stageOption);
-    }
-    exhaustionSelect.value = "0";
-    var exhaustionInfo = make("span", "play-exhaustion__info", "?");
-    exhaustionInfo.tabIndex = 0;
-    exhaustionInfo.setAttribute("role", "note");
-    exhaustionInfo.setAttribute("aria-describedby", "term-tooltip");
-    exhaustionLabel.appendChild(exhaustionSelect);
-    exhaustionLabel.appendChild(exhaustionInfo);
-    exhaustionGroup.appendChild(exhaustionLabel);
-    playTools.appendChild(exhaustionGroup);
-    var restActions = make("div", "play-rest-actions");
-    var restButton = make("button", "button button--tiny", "Rest…");
-    restButton.type = "button";
-    restButton.title = "Rest: spend 1 Ration, recover 3 + BOD Fatigue per hour, and lose 1 Stress per hour.";
-    var downtimeButton = make("button", "button button--tiny button--ghost", "Downtime…");
-    downtimeButton.type = "button";
-    downtimeButton.title = "Complete a Safe Zone Downtime: restore maximum Fatigue, clear Stress, reduce exhaustion by one stage, and reset daily abilities.";
-    restActions.appendChild(restButton);
-    restActions.appendChild(downtimeButton);
-    playTools.appendChild(restActions);
     playTools.appendChild(miscRoll);
     statsWrap.appendChild(playTools);
 
@@ -2235,12 +2291,12 @@
       scheduleSave();
     });
     ["mouseenter", "focus"].forEach(function (eventName) {
-      exhaustionInfo.addEventListener(eventName, function () {
-        showTermTooltip(exhaustionInfo);
+      exhaustionLabel.addEventListener(eventName, function () {
+        showTermTooltip(exhaustionLabel);
       });
     });
     ["mouseleave", "blur"].forEach(function (eventName) {
-      exhaustionInfo.addEventListener(eventName, hideTermTooltip);
+      exhaustionLabel.addEventListener(eventName, hideTermTooltip);
     });
     document.addEventListener("scroll", hideTermTooltip, true);
     window.addEventListener("scroll", hideTermTooltip, { passive: true });
@@ -2248,7 +2304,24 @@
 
     form.appendChild(statsWrap);
 
+    var traitsPanel = make("section", "sheet-section play-traits");
+    var traitsHead = make("div", "play-traits__head");
+    traitsHead.appendChild(make("h2", "sheet-section__title", "Traits"));
+    traitsHead.appendChild(make("span", "chip", "Renown"));
+    traitsPanel.appendChild(traitsHead);
+    var traitStatus = make("p", "play-traits__status");
+    traitStatus.setAttribute("aria-live", "polite");
+    traitsPanel.appendChild(traitStatus);
+    var traitsList = make("div", "play-traits__list");
+    traitsPanel.appendChild(traitsList);
+    var unlockTraitButton = make("button", "button button--tiny", "Unlock Trait");
+    unlockTraitButton.type = "button";
+    unlockTraitButton.title = "Spend Renown on a Trait during a Safe Zone Downtime.";
+    unlockTraitButton.addEventListener("click", openTraitDialog);
+    traitsPanel.appendChild(unlockTraitButton);
+
     var sideColumn = make("div", "play-side");
+    sideColumn.appendChild(traitsPanel);
     sideColumn.appendChild(weaponsSection);
 
     var reference = make("aside", "sheet-reference play-reference__archetype");
@@ -2348,12 +2421,41 @@
     }
 
     function syncExhaustion() {
-      if (!exhaustionSelect || !exhaustionInfo) return;
+      if (!exhaustionSelect || !exhaustionLabel) return;
       var text = exhaustionEffectText(Number(exhaustionSelect.value) || 0);
-      exhaustionInfo.setAttribute("data-tip", text);
-      exhaustionInfo.setAttribute("aria-label", text);
-      exhaustionInfo.title = text;
+      exhaustionLabel.setAttribute("data-tip", text);
+      exhaustionLabel.setAttribute("aria-label", "Exhaustion: " + text);
+      exhaustionLabel.title = text;
       exhaustionSelect.title = text;
+    }
+
+    function syncFatigueControl() {
+      if (!form.elements.fatigue || !form.elements.fatigueMax) return;
+      var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
+      var current = Number(form.elements.fatigue.value);
+      if (!isFinite(current)) current = 0;
+      current = Math.max(0, Math.min(max, current));
+      if (form.elements.fatigue.value !== String(current)) {
+        form.elements.fatigue.value = String(current);
+      }
+      if (fatigueValue) fatigueValue.textContent = current + "/" + max;
+      if (fatigueUpButton) fatigueUpButton.disabled = current >= max;
+      if (fatigueDownButton) fatigueDownButton.disabled = current <= 0;
+    }
+
+    function changeFatigue(delta) {
+      if (!form.elements.fatigue || !form.elements.fatigueMax) return;
+      var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
+      var current = Math.max(0, Math.min(max, Number(form.elements.fatigue.value) || 0));
+      var next = Math.max(0, Math.min(max, current + (Number(delta) || 0)));
+      if (next === current) {
+        syncFatigueControl();
+        return;
+      }
+      form.elements.fatigue.value = String(next);
+      syncFatigueControl();
+      scheduleSave();
+      recordHistory();
     }
 
     function renderActionTrackers() {
@@ -2398,6 +2500,137 @@
           })(i);
         }
         tracker.count.textContent = used + "/" + tracker.max;
+      });
+    }
+
+    function traitAvailability(entry) {
+      if (!RULES || !RULES.traitAvailability) return { ok: true, issues: [] };
+      return RULES.traitAvailability(entry, {
+        renown: renownInput.value,
+        attributes: currentAttributes(),
+        skills: skillState,
+        combatTraining: collectCombatTraining(),
+        traitsTaken: traitsTaken,
+        traitSpentThisDowntime: traitSpentThisDowntime
+      });
+    }
+
+    function renderTraits() {
+      if (!traitsList) return;
+      traitsList.replaceChildren();
+      if (!traitsTaken.length) {
+        traitsList.appendChild(make("p", "play-empty", "No Traits unlocked."));
+      } else {
+        traitsTaken.forEach(function (taken) {
+          var item = make("div", "play-trait");
+          item.appendChild(make("span", "play-trait__name", taken.name));
+          item.appendChild(make("span", "play-trait__cost", taken.cost + " Renown"));
+          traitsList.appendChild(item);
+        });
+      }
+      var available = Math.max(0, Number(renownInput.value) || 0);
+      if (traitSpentThisDowntime) {
+        traitStatus.textContent =
+          "Trait unlocked this Downtime. Complete a Downtime to unlock another.";
+        traitStatus.dataset.kind = "warn";
+      } else {
+        traitStatus.textContent = "One Trait may be unlocked each Downtime · " +
+          available + " Renown available.";
+        traitStatus.dataset.kind = "";
+      }
+      unlockTraitButton.title = traitSpentThisDowntime
+        ? "Complete a Downtime before unlocking another Trait."
+        : "Spend Renown on a Trait during a Safe Zone Downtime.";
+    }
+
+    function unlockTrait(entry, close) {
+      var availability = traitAvailability(entry);
+      if (!availability.ok) {
+        setStatus(availability.issues[0], "error");
+        return;
+      }
+      var available = Math.max(0, Number(renownInput.value) || 0);
+      renownInput.value = String(Math.max(0, available - entry.cost));
+      traitsTaken.push({
+        id: entry.id,
+        name: entry.name,
+        baseName: entry.baseName,
+        rank: entry.rank,
+        cost: entry.cost,
+        isPath: entry.isPath
+      });
+      traitSpentThisDowntime = true;
+      renderTraits();
+      refreshStructuredAbilities();
+      scheduleSave();
+      recordHistory();
+      setStatus("Unlocked " + entry.name + " for " + entry.cost + " Renown. " +
+        (Number(renownInput.value) || 0) + " Renown left.", "ok");
+      close();
+    }
+
+    function openTraitDialog() {
+      openSheetModal("Unlock Traits", function (body, close) {
+        var panel = body.parentNode;
+        if (panel) panel.classList.add("sheet-modal__panel--wide");
+        var available = Math.max(0, Number(renownInput.value) || 0);
+        body.appendChild(make("p", "sheet-modal__lead",
+          "Traits cost the Renown shown in their requirements. " +
+          "You can unlock one Trait each Downtime. " +
+          available + " Renown available."));
+        if (traitSpentThisDowntime) {
+          body.appendChild(make("p", "sheet-modal__lead",
+            "A Trait was already unlocked this Downtime. Complete a Downtime before unlocking another."));
+        }
+        var list = make("div", "trait-options");
+        sheetTraitCatalog().forEach(function (entry) {
+          var availability = traitAvailability(entry);
+          var card = make("article", "trait-option" + (availability.ok ? "" : " is-locked"));
+          var head = make("div", "trait-option__head");
+          head.appendChild(make("strong", "trait-option__name", entry.name));
+          head.appendChild(make("span", "chip", entry.cost + " Renown"));
+          var unlock = make("button", "button button--tiny", "Unlock");
+          unlock.type = "button";
+          unlock.disabled = !availability.ok;
+          unlock.title = availability.ok
+            ? "Spend " + entry.cost + " Renown to unlock " + entry.name + "."
+            : availability.issues.join(" ");
+          unlock.addEventListener("click", function () {
+            unlockTrait(entry, close);
+          });
+          head.appendChild(unlock);
+          card.appendChild(head);
+          card.appendChild(make("p", "trait-option__req",
+            "Requirements: " + entry.requirements));
+          if (!availability.ok) {
+            card.appendChild(make("p", "trait-option__issues",
+              availability.issues.join(" ")));
+          }
+          var hasEffect = entry.description ||
+            (entry.details && entry.details.length) ||
+            (entry.abilities && entry.abilities.length);
+          if (hasEffect) {
+            var details = make("details", "trait-option__details");
+            details.appendChild(make("summary", "", "Effect"));
+            if (entry.description) {
+              details.appendChild(makeRich("p", "trait-option__effect", entry.description));
+            }
+            (entry.details || []).forEach(function (detail) {
+              if (!detail.text) return;
+              details.appendChild(makeRich("p", "trait-option__effect",
+                (detail.type === "li" ? "• " : "") + detail.text));
+            });
+            (entry.abilities || []).forEach(function (ability) {
+              details.appendChild(makeRich("p", "trait-option__effect",
+                (ability.displayName || ability.name) + " (" +
+                (ability.type || "Ability") + "): " +
+                (ability.description || ability.summary || "")));
+            });
+            card.appendChild(details);
+          }
+          list.appendChild(card);
+        });
+        body.appendChild(list);
       });
     }
 
@@ -2468,6 +2701,7 @@
       if (!isFinite(value)) value = 0;
       var clamped = Math.max(0, Math.min(max, value));
       if (String(clamped) !== input.value) input.value = String(clamped);
+      syncFatigueControl();
     }
 
     function currentAttributes() {
@@ -2628,12 +2862,70 @@
       recordHistory();
     }
 
+    function weaponIsMelee(weapon) {
+      var entry = catalog.find(function (candidate) {
+        return candidate.name === weapon.name;
+      }) || {};
+      var skill = String(weapon.skill || entry.skill || "").toUpperCase();
+      if (skill === "BLS") return false;
+      if (skill === "MEL") return true;
+      var category = String(weapon.category || entry.category || "");
+      if (/melee/i.test(category)) return true;
+      if (/pistol|buck|rifle|flare|archery|rare|misc|built-in/i.test(category)) return false;
+      return !(weapon.ammoType || entry.magType);
+    }
+
+    function rollWeaponStrike(weapon) {
+      var pool = Math.max(0, Math.floor(attrValue("MEL")));
+      var rolled = rollPool(pool);
+      var attributes = currentAttributes();
+      var damage = RULES
+        ? RULES.evaluateWeaponDamage(weapon.damage, attributes, weapon)
+        : null;
+      var maxHits = damage && damage.hits !== null && damage.hits !== undefined
+        ? Number(damage.hits)
+        : null;
+      var hits = maxHits === null ? rolled.successes : Math.min(rolled.successes, maxHits);
+      var text = "MEL " + pool + "d6 → " + rolled.dice.join(" ") + " · " +
+        hits + " Hit" + (hits === 1 ? "" : "s");
+      if (maxHits !== null) text += " (max " + maxHits + ")";
+      if (rolled.crits) {
+        text += " · " + rolled.crits + " crit" + (rolled.crits === 1 ? "" : "s");
+      }
+      if (damage && damage.perHit !== null && hits > 0) {
+        text += " · " + damage.perHit + " × " + hits + " = " + (damage.perHit * hits) +
+          (damage.damageType ? " " + damage.damageType : "");
+      }
+      return text;
+    }
+
     function renderWeaponAmmo() {
       if (!weaponBody || !RULES) return;
       weaponBody.querySelectorAll(".weapon-row").forEach(function (row) {
         var host = row.querySelector(".weapon-row__ammo");
         if (!host) return;
         host.replaceChildren();
+        var weapon = weaponFromRow(row);
+        if (weaponIsMelee(weapon)) {
+          host.hidden = false;
+          var strikeLine = make("div", "weapon-strike");
+          var strike = make("button", "button button--tiny", "Strike");
+          strike.type = "button";
+          strike.title = "Roll a melee attack: MEL d6 pool; 4–6 = Hit, 6 = crit. " +
+            "Hits are capped by the weapon's maximum Hits; damage uses your current attributes.";
+          var result = make("span", "weapon-strike-result", "MEL " + attrValue("MEL") + "d6");
+          result.title = result.textContent;
+          strike.addEventListener("click", function () {
+            var text = rollWeaponStrike(weaponFromRow(row));
+            result.textContent = text;
+            result.title = text;
+            setStatus(text, "ok");
+          });
+          strikeLine.appendChild(strike);
+          strikeLine.appendChild(result);
+          host.appendChild(strikeLine);
+          return;
+        }
         var limit = Number((row.querySelector('[data-field="limit"]') || {}).value);
         var type = row.dataset.ammoType || "";
         if (!type || !isFinite(limit) || limit <= 0) {
@@ -2942,6 +3234,7 @@
       if (RULES) {
         var entry = RULES.getMutation(mutationSelect.value);
         applyRulesContribution("mutation", "Mutation · " + (mutationSelect.value || "None"), entry);
+        syncBuiltInWeapons();
         if (entry && form.elements.armorBonus) {
           var armorOption = RULES.normalizedArmor(currentSelection(), form.elements.armor.value);
           if (armorOption) {
@@ -3040,6 +3333,7 @@
         skills: skillState,
         skillAbilities: abilityRosterState.skillAbilities,
         abilityChoices: abilityRosterState.abilityChoices,
+        traits: traitsTaken.map(function (taken) { return taken.id; }),
         combatTraining: collectCombatTraining()
       };
     }
@@ -3069,7 +3363,7 @@
       if (usage && usage.limited) {
         var uses = make("span", "play-ability__uses");
         uses.title = usage.label + " · resets on " +
-          (usage.reset === "rest" ? "Rest" : "a new day/downtime") + ".";
+          (usage.reset === "rest" ? "Rest" : "a new cycle/downtime") + ".";
         var minus = make("button", "button button--tiny skill-step", "−");
         minus.type = "button";
         minus.setAttribute("aria-label", "Restore one use of " + (ability.displayName || ability.name));
@@ -3112,7 +3406,7 @@
       if (usage && usage.limited) {
         body.appendChild(make("p", "play-ability__reset-note",
           usage.label + " · resets on " +
-          (usage.reset === "rest" ? "Rest" : "a new day/downtime") + "."));
+          (usage.reset === "rest" ? "Rest" : "a new cycle/downtime") + "."));
       }
       details.appendChild(body);
       return details;
@@ -3161,6 +3455,7 @@
       var entries = [];
       Array.prototype.forEach.call(weaponBody.querySelectorAll(".weapon-row"), function (row) {
         var weapon = weaponFromRow(row);
+        if (weapon.builtIn) return;
         var size = RULES.weaponSize(weapon);
         entries.push({
           type: "weapon",
@@ -3194,8 +3489,7 @@
       entries.forEach(function (entry) {
         var card = make("div", "play-slot play-slot--" + entry.type);
         var span = Math.min(4, Math.max(1, entry.slots));
-        card.style.flex = "0 0 calc(9.5rem * " + span + " + 0.25rem * " +
-          Math.max(0, span - 1) + ")";
+        card.style.gridColumn = "span " + span;
         card.title = entry.name + (entry.meta ? " · " + entry.meta : "");
         card.appendChild(make("span", "play-slot__kind", entry.type));
         card.appendChild(make("strong", "play-slot__name", entry.name));
@@ -3329,7 +3623,7 @@
       openSheetModal("Add to inventory", function (body, close) {
         var formEl = make("form", "sheet-modal__form");
         var typeSelect = make("select", "input");
-        [["item", "Item"], ["mag", "Mag"], ["ration", "Ration"]].forEach(function (entry) {
+        [["item", "Item"], ["weapon", "Weapon"], ["mag", "Mag"], ["ration", "Ration"]].forEach(function (entry) {
           var option = make("option", "", entry[1]);
           option.value = entry[0];
           typeSelect.appendChild(option);
@@ -3368,6 +3662,17 @@
         var rationField = sheetField("Rations", rationCount,
           "Each Ration takes one inventory slot.");
 
+        var weaponSelect = make("select", "input");
+        catalog.forEach(function (weapon, index) {
+          var option = make("option", "",
+            (weapon.builtIn ? "Built-in · " : "") +
+            weapon.category + " · " + weapon.name + " · " + weapon.damage);
+          option.value = String(index);
+          weaponSelect.appendChild(option);
+        });
+        var weaponField = sheetField("Weapon", weaponSelect,
+          "Weapons are added to the Weapons panel and count their Inventory slots.");
+
         var actions = make("div", "sheet-modal__actions");
         var cancel = make("button", "button button--tiny button--ghost", "Cancel");
         cancel.type = "button";
@@ -3381,10 +3686,12 @@
           var type = typeSelect.value;
           itemNameField.hidden = type !== "item";
           itemSlotsField.hidden = type !== "item";
+          weaponField.hidden = type !== "weapon";
           magTypeField.hidden = type !== "mag";
           magCountField.hidden = type !== "mag";
           rationField.hidden = type !== "ration";
-          add.textContent = type === "mag" ? "Add Mags"
+          add.textContent = type === "weapon" ? "Add Weapon"
+            : type === "mag" ? "Add Mags"
             : type === "ration" ? "Add Rations" : "Add item";
         }
         typeSelect.addEventListener("change", syncTypeFields);
@@ -3393,6 +3700,7 @@
         formEl.appendChild(typeField);
         formEl.appendChild(itemNameField);
         formEl.appendChild(itemSlotsField);
+        formEl.appendChild(weaponField);
         formEl.appendChild(magTypeField);
         formEl.appendChild(magCountField);
         formEl.appendChild(rationField);
@@ -3400,6 +3708,24 @@
         formEl.addEventListener("submit", function (event) {
           event.preventDefault();
           var type = typeSelect.value;
+          if (type === "weapon") {
+            var weapon = catalog[Number(weaponSelect.value)];
+            if (!weapon) return;
+            if (weapon.restrictedTo &&
+                (weapon.restrictedTo.kind !== "mutation" ||
+                 slugify(weapon.restrictedTo.key) !== slugify(mutationSelect.value))) {
+              setStatus(weapon.name + " is built into the " + weapon.restrictedTo.name +
+                " mutation.", "error");
+              return;
+            }
+            addWeaponRow(weapon);
+            renderDerived();
+            close();
+            scheduleSave();
+            recordHistory();
+            setStatus("Added " + weapon.name + " to Weapons.", "ok");
+            return;
+          }
           if (type === "mag") {
             var amount = addMags(magType.value, magCount.value);
             close();
@@ -3711,7 +4037,7 @@
     function applyDowntime() {
       if (!window.confirm(
         "Complete a Safe Zone Downtime? This restores maximum Fatigue, clears Stress, " +
-        "reduces exhaustion by one stage, and resets daily abilities.")) {
+        "reduces exhaustion by one stage, and resets once-per-cycle abilities.")) {
         return;
       }
       var max = Math.max(0, Number(form.elements.fatigueMax.value) || 0);
@@ -3720,6 +4046,8 @@
       var stage = Math.max(0, (Number(exhaustionSelect.value) || 0) - 1);
       exhaustionSelect.value = String(stage);
       syncExhaustion();
+      traitSpentThisDowntime = false;
+      renderTraits();
       resetAbilityUses("rest", true);
       resetAbilityUses("day", true);
       renderAbilityRoster();
@@ -3727,7 +4055,7 @@
       scheduleSave();
       recordHistory();
       setStatus("Downtime complete: Fatigue restored, Stress cleared, exhaustion reduced" +
-        (stage ? " to stage " + stage : " to none") + ".", "ok");
+        (stage ? " to stage " + stage : " to none") + ". One new Trait may be unlocked.", "ok");
     }
 
     restResetButton.addEventListener("click", function () {
@@ -3740,7 +4068,7 @@
 
     dayResetButton.addEventListener("click", function () {
       resetAbilityUses("day");
-      setStatus("Daily and downtime uses reset.", "ok");
+      setStatus("Cycle and downtime uses reset.", "ok");
     });
 
     function refreshStructuredAbilities() {
@@ -3774,13 +4102,17 @@
       var catalogWeapon = catalog.find(function (candidate) {
         return candidate.name === weapon.name;
       });
-      var ammoType = weapon.ammoType || weapon.magType ||
-        (RULES ? RULES.magTypeForWeapon(catalogWeapon || weapon) : "");
-      var row = make("div", "weapon-row");
+      var builtIn = !!(weapon.builtIn || (catalogWeapon && catalogWeapon.builtIn));
+      var ammoType = weapon.ammoType !== undefined && weapon.ammoType !== null && weapon.ammoType !== ""
+        ? weapon.ammoType
+        : (weapon.magType !== undefined ? weapon.magType :
+          (RULES ? RULES.magTypeForWeapon(catalogWeapon || weapon) : ""));
+      var row = make("div", "weapon-row" + (builtIn ? " weapon-row--built-in" : ""));
       row.dataset.tags = weapon.tags || "";
-      row.dataset.ammoType = ammoType;
+      row.dataset.ammoType = ammoType || "";
       row.dataset.shots = String(Math.max(0, Number(weapon.shots) || 0));
       row.dataset.category = weapon.category || (catalogWeapon ? catalogWeapon.category : "");
+      row.dataset.builtIn = builtIn ? "1" : "";
 
       var top = make("div", "weapon-row__top");
       var name = sheetInput("", "text", "Weapon name", weapon.name || "");
@@ -3792,7 +4124,11 @@
         updateInventoryMeter();
       });
       var size = make("span", "weapon-size",
-        RULES && RULES.weaponSize(catalogWeapon || weapon) === "small" ? "Small" : "Large");
+        (builtIn ? "Built-in · " : "") +
+        (RULES && RULES.weaponSize(catalogWeapon || weapon) === "small" ? "Small" : "Large"));
+      size.title = builtIn
+        ? "Built into the character by a mutation; no Inventory slots and no hands required."
+        : "";
       var remove = make("button", "button button--tiny button--danger weapon-remove", "×");
       remove.type = "button";
       remove.setAttribute("aria-label", "Remove weapon");
@@ -3867,6 +4203,7 @@
       weapon.category = row.dataset.category || "";
       weapon.ammoType = row.dataset.ammoType || "";
       weapon.shots = Math.max(0, Number(row.dataset.shots) || 0);
+      weapon.builtIn = row.dataset.builtIn === "1";
       return weapon;
     }
 
@@ -3877,14 +4214,54 @@
         });
     }
 
+    function syncBuiltInWeapons() {
+      if (!RULES) return;
+      var mutation = RULES.getMutation(mutationSelect.value);
+      var granted = [];
+      if (mutation) {
+        mutation.abilities.forEach(function (ability) {
+          if (ability.weapon) granted.push(ability.weapon);
+        });
+      }
+      var names = granted.map(function (weapon) { return weapon.name; });
+      Array.prototype.forEach.call(weaponBody.querySelectorAll(".weapon-row"), function (row) {
+        if (row.dataset.builtIn !== "1") return;
+        var nameInput = row.querySelector(".weapon-name");
+        var name = nameInput ? nameInput.value : "";
+        if (names.indexOf(name) === -1) row.remove();
+      });
+      var carried = collectWeapons();
+      granted.forEach(function (weapon) {
+        var present = carried.some(function (candidate) {
+          return candidate.name === weapon.name;
+        });
+        if (!present) addWeaponRow(weapon);
+      });
+      updateInventoryMeter();
+    }
+
     function applyWeapons(list) {
       weaponBody.replaceChildren();
       (list || []).forEach(function (weapon) { addWeaponRow(weapon); });
+      syncBuiltInWeapons();
     }
 
     addWeaponButton.addEventListener("click", function () {
       var weapon = catalog[Number(catalogSelect.value)];
       if (!weapon) return;
+      if (weapon.restrictedTo &&
+          (weapon.restrictedTo.kind !== "mutation" ||
+           slugify(weapon.restrictedTo.key) !== slugify(mutationSelect.value))) {
+        setStatus(weapon.name + " is built into the " + weapon.restrictedTo.name +
+          " mutation.", "error");
+        return;
+      }
+      if (weapon.builtIn && collectWeapons().some(function (carried) {
+        return carried.name === weapon.name;
+      })) {
+        setStatus(weapon.name + " is already on the sheet.", "error");
+        return;
+      }
       addWeaponRow(weapon);
       renderDerived();
       scheduleSave();
@@ -3948,6 +4325,17 @@
       Object.keys(mags).forEach(function (type) {
         data.mags[type] = Number(mags[type]) || 0;
       });
+      data.traitsTaken = traitsTaken.map(function (taken) {
+        return {
+          id: taken.id,
+          name: taken.name,
+          baseName: taken.baseName,
+          rank: taken.rank,
+          cost: taken.cost,
+          isPath: taken.isPath
+        };
+      });
+      data.traitSpentThisDowntime = !!traitSpentThisDowntime;
       data.majorActions = Math.max(0, Math.min(1, Number(actionState.major) || 0));
       data.minorActions = Math.max(0, Math.min(2, Number(actionState.minor) || 0));
       return data;
@@ -3991,6 +4379,22 @@
       };
       if (actionState.major > 0) actionState.minor = 0;
       else if (actionState.minor > 0) actionState.major = 0;
+      traitsTaken = (Array.isArray(data.traitsTaken) ? data.traitsTaken : [])
+        .map(function (taken) {
+          if (!taken || typeof taken !== "object") return null;
+          var name = String(taken.name || "").trim();
+          if (!name) return null;
+          return {
+            id: String(taken.id || ""),
+            name: name,
+            baseName: String(taken.baseName || name),
+            rank: Math.max(1, Number(taken.rank) || 1),
+            cost: Math.max(0, Number(taken.cost) || 0),
+            isPath: !!taken.isPath
+          };
+        }).filter(Boolean);
+      traitSpentThisDowntime = !!data.traitSpentThisDowntime;
+      renderTraits();
       if (form.elements.exhaustion) {
         form.elements.exhaustion.value = String(Math.max(0, Math.min(6,
           Number(data.exhaustion) || 0)));
@@ -4171,7 +4575,7 @@
       statsGrid.querySelectorAll("input,select").forEach(function (field) {
         field.disabled = !enabled;
       });
-      ["fatigue", "stress"].forEach(function (name) {
+      ["fatigue", "stress", "exhaustion"].forEach(function (name) {
         if (form.elements[name]) form.elements[name].disabled = false;
       });
       weaponBody.querySelectorAll(".sheet-weapon-input").forEach(function (field) {
@@ -4388,6 +4792,8 @@
       form.reset();
       inventoryItems = [];
       mags = {};
+      traitsTaken = [];
+      traitSpentThisDowntime = false;
       actionState = { major: 0, minor: 0 };
       SKILL_NAMES.forEach(function (skill) { setSkillRank(skill, 0, false); });
       setCombatTraining([]);
@@ -4398,6 +4804,7 @@
       renderAbilityRoster();
       applyWeapons([]);
       renderGear();
+      renderTraits();
       renderDerived();
       window.localStorage.removeItem(SHEET_KEY);
       updateArchetypeReference();
@@ -5906,6 +6313,8 @@
       container.appendChild(weaponHeading);
       var picker = make("div", "creation-weapons");
       catalog.forEach(function (weapon) {
+        // Built-in weapons are granted by a mutation, not chosen from the loadout.
+        if (weapon.builtIn) return;
         var size = weaponSize(weapon);
         var heavy = weaponIsHeavy(weapon);
         var blockedByPattern = creation.loadout === "small" && size === "large";
@@ -6138,6 +6547,8 @@
       abilityUses = {};
       inventoryItems = [];
       mags = {};
+      traitsTaken = [];
+      traitSpentThisDowntime = false;
       actionState = { major: 0, minor: 0 };
 
       var finalAttrs = creationFinalAttributes();
@@ -6190,6 +6601,7 @@
         }
       }
       renderGear();
+      renderTraits();
       updateFatigue();
       renderDerived();
       updateArchetypeReference();
@@ -6308,6 +6720,7 @@
     chapterEl.appendChild(creationPanel);
     chapterEl.appendChild(form);
     renderGear();
+    renderTraits();
     renderDerived();
     renderCreationStep(false);
     creationPanel.open = !hasCharacter;
@@ -7670,47 +8083,107 @@
 
   /* ---------- DM screen ---------- */
 
-  function dmQuickRef(title, summary, paragraphs) {
-    var item = make("article", "dm-quick-ref");
-    item.tabIndex = 0;
-    var head = make("div", "dm-quick-ref__head");
-    head.appendChild(make("h3", "", title));
-    head.appendChild(make("span", "dm-quick-ref__hint", "Hover or tap"));
-    item.appendChild(head);
-    item.appendChild(make("p", "dm-quick-ref__summary", summary));
-    var full = make("div", "dm-quick-ref__full");
-    (paragraphs || []).forEach(function (text) {
-      if (text) full.appendChild(make("p", "", text));
-    });
-    item.appendChild(full);
+  var DM_DIE_OPTIONS = ["d6", "2d6", "3d6", "d66", "d666", "d100"];
+  var DM_MAX_CUSTOM_TABLES = 40;
+  var DM_MAX_CUSTOM_ROWS = 100;
+  var dmTableSeq = 0;
 
-    function toggle() {
-      var open = !item.classList.contains("is-open");
-      item.classList.toggle("is-open", open);
-    }
-    item.addEventListener("click", function (event) {
-      if (event.target.closest && event.target.closest("a")) return;
-      if (full.contains(event.target)) return;
-      toggle();
-    });
-    item.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        toggle();
-      }
-    });
-    return item;
+  function dmNewTableId() {
+    dmTableSeq += 1;
+    return "table-" + Date.now().toString(36) + "-" + dmTableSeq;
   }
 
-  function dmQuickRulesPanel() {
-    var panel = make("section", "dm-panel dm-panel--quick");
-    panel.id = "dm-quick-rules";
-    var head = make("div", "dm-panel__head");
-    head.appendChild(make("h2", "", "Table quick rules"));
-    head.appendChild(make("span", "chip", "rolls · combat · recovery"));
-    panel.appendChild(head);
-    var grid = make("div", "dm-quick-grid");
-    [
+  function dmShortText(value, max) {
+    var text = String(value === undefined || value === null ? "" : value)
+      .replace(/\s+/g, " ")
+      .trim();
+    var limit = max || 260;
+    if (text.length <= limit) return text;
+    var cut = text.slice(0, limit);
+    var space = cut.lastIndexOf(" ");
+    if (space > limit * 0.6) cut = cut.slice(0, space);
+    return cut.replace(/[\s,;:.\-–—]+$/, "") + "…";
+  }
+
+  function dmNormalizeDie(spec) {
+    var value = String(spec || "").toLowerCase().replace(/\s+/g, "");
+    if (DM_DIE_OPTIONS.indexOf(value) !== -1) return value;
+    return /^\d*d\d+$/.test(value) ? value : "";
+  }
+
+  function dmNormalizeRange(value) {
+    var match = String(value || "").replace(/[–—]/g, "-").trim()
+      .match(/^(\d+)(?:\s*-\s*(\d+))?(\+)?$/);
+    if (!match) return "";
+    var low = Number(match[1]);
+    var high = match[2] ? Number(match[2]) : low;
+    if (!match[3] && high < low) return "";
+    if (match[3]) return low + "+";
+    return match[2] ? low + "-" + high : String(low);
+  }
+
+  function dmRangeMatches(range, total) {
+    var match = String(range || "").replace(/[–—]/g, "-").trim()
+      .match(/^(\d+)(?:\s*-\s*(\d+))?(\+)?$/);
+    if (!match) return false;
+    var low = Number(match[1]);
+    var high = match[2] ? Number(match[2]) : low;
+    return match[3] ? total >= low : total >= low && total <= high;
+  }
+
+  function dmRollDie(spec) {
+    var value = dmNormalizeDie(spec) || "2d6";
+    if (value === "d666") {
+      var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
+      return {
+        total: digits[0] * 100 + digits[1] * 10 + digits[2],
+        display: "d666: " + digits.join(" · ")
+      };
+    }
+    if (value === "d66") {
+      var pair = [dice(1, 6), dice(1, 6)];
+      return {
+        total: pair[0] * 10 + pair[1],
+        display: "d66: " + pair.join(" · ")
+      };
+    }
+    var match = value.match(/^(\d*)d(\d+)$/);
+    var count = match[1] ? Number(match[1]) : 1;
+    var sides = Number(match[2]);
+    var total = dice(count, sides);
+    return { total: total, display: value + ": " + total };
+  }
+
+  function dmArrayRow(rows, total) {
+    return (rows || []).find(function (row) {
+      return Array.isArray(row) && dmRangeMatches(row[0], total);
+    }) || null;
+  }
+
+  function dmObjectRow(rows, total) {
+    return (rows || []).find(function (row) {
+      return row && dmRangeMatches(row.range, total);
+    }) || null;
+  }
+
+  function dmRuleEntry(group, title, tip, paragraphs, chapter, key) {
+    var body = (paragraphs || []).filter(function (paragraph) {
+      return paragraph !== undefined && paragraph !== null && String(paragraph).trim();
+    });
+    return {
+      key: String(group) + "::" + String(key || title),
+      group: group,
+      title: title,
+      tip: dmShortText(tip || body[0], 260),
+      paragraphs: body,
+      chapter: chapter || ""
+    };
+  }
+
+  function dmRuleGroups() {
+    var dm = BOOK.dm || {};
+    var groups = [];
+    var core = [
       ["Checks", "Roll a d6 pool equal to the relevant Attribute. 4–5 = success; 6 = crit. Difficulty removes a d6; Ease adds one.",
        "The Attribute is the pool; modifiers change the number of dice. A 6 is a critical success. Use the same pool for skills when the GM calls for an Attribute check.", "attributes-and-defenses"],
       ["Attacks", "Melee uses MEL; ranged uses BLS. Successes are Hits. Damage = per-hit × maximum Hits. Ranged attacks count against Limit.",
@@ -7727,48 +8200,1118 @@
        "Take Cover makes a carto half-obscured until the start of their next turn; if already half-obscured, they become obscured. Fully obscured creatures cannot be targeted. Cover is not cumulative with itself.", "conditions"],
       ["Travel", "Unexplored Zone: 2 hours. Explored Zone: 1 hour; roads halve that. Eight hours — roughly four explored Zones — is one cycle.",
        "Seriously Difficult Terrain adds 1 hour. Zones are roughly three miles across. Resting for more than four hours in one Zone can attract unwanted attention; a cycle is the standard recovery/travel rhythm.", "travel-and-cycles"]
-    ].forEach(function (entry) {
-      var card = make("article", "dm-quick-card");
-      card.appendChild(make("h3", "", entry[0]));
-      card.appendChild(make("p", "dm-quick-card__summary", entry[1]));
-      card.appendChild(el("a", "dm-quick-card__link", "Rules", chapterHref(entry[3])));
-      grid.appendChild(card);
+    ];
+
+    groups.push({
+      id: "core",
+      title: "Core checks",
+      items: core.map(function (entry) {
+        return dmRuleEntry("Core checks", entry[0], entry[1], [entry[1], entry[2]],
+          entry[3], entry[0]);
+      })
     });
-    panel.appendChild(grid);
-    return panel;
+
+    groups.push({
+      id: "conditions",
+      title: "Conditions",
+      items: (dm.conditions || []).map(function (condition) {
+        return dmRuleEntry("Conditions", condition.name, condition.text, [condition.text],
+          "conditions", condition.name);
+      })
+    });
+
+    var actionGroups = {};
+    (dm.actions || []).forEach(function (action) {
+      var category = action.category || "Actions";
+      actionGroups[category] = actionGroups[category] || [];
+      actionGroups[category].push(action);
+    });
+    Object.keys(actionGroups).forEach(function (category) {
+      groups.push({
+        id: "actions-" + slugify(category),
+        title: category,
+        items: actionGroups[category].map(function (action) {
+          return dmRuleEntry(category, action.name, action.text, [action.text],
+            "major-and-minor-actions", action.name);
+        })
+      });
+    });
+
+    groups.push({
+      id: "travel",
+      title: "Travel & light",
+      items: [
+        dmRuleEntry("Travel & light", "Distance",
+          "Melee, close, far, v far, distant. A Move Action shifts one range; Difficult Terrain makes it a Major Action. Most fights start at far range.",
+          dm.distance, "distance-and-light", "distance"),
+        dmRuleEntry("Travel & light", "Light",
+          "Dim light: far-range interactions have Difficulty and v-far creatures are blind. Bright light: creatures in melee are blind and ranged attacks at close have Difficulty.",
+          dm.light, "distance-and-light", "light"),
+        dmRuleEntry("Travel & light", "Travel & cycles",
+          "Unexplored Zone: 2 hours. Explored Zone: 1 hour; roads halve that. Seriously Difficult Terrain adds 1 hour. Eight hours — about four explored Zones — is one cycle.",
+          dm.travel, "travel-and-cycles", "travel"),
+        dmRuleEntry("Travel & light", "Rests",
+          "A Rest consumes 1 Ration. Each hour, a damaged character regains 3 + BOD Fatigue and loses 1 Stress. Full recovery requires a Safe Zone Downtime of one cycle.",
+          dm.rest, "rests-and-downtime", "rests")
+      ]
+    });
+
+    groups.push({
+      id: "exhaustion",
+      title: "Exhaustion",
+      items: (dm.exhaustion || []).map(function (stage) {
+        var title = "Stage " + stage.stage;
+        return dmRuleEntry("Exhaustion", title, stage.text, [stage.text],
+          "getting-wasted/exhaustion", title);
+      })
+    });
+
+    if (RULES && RULES.weaponTagDefinitions) {
+      groups.push({
+        id: "tags",
+        title: "Weapon & armor tags",
+        items: Object.keys(RULES.weaponTagDefinitions).sort().map(function (key) {
+          var text = RULES.weaponTagDefinitions[key];
+          return dmRuleEntry("Weapon & armor tags", key, text, [text],
+            "melee-weapons", key);
+        })
+      });
+    }
+
+    return groups.filter(function (group) {
+      return group.items.length > 0;
+    });
   }
 
-  function dmTagPanel() {
-    var panel = make("section", "dm-panel dm-panel--tags");
-    panel.id = "dm-weapon-tags";
-    var head = make("div", "dm-panel__head");
-    head.appendChild(make("h2", "", "Weapon & armor tags"));
-    head.appendChild(make("span", "chip", "tap to expand"));
-    panel.appendChild(head);
-    if (!RULES || !RULES.weaponTagDefinitions) {
-      panel.appendChild(make("p", "section-note", "Tag definitions are unavailable."));
-      return panel;
+  function dmBindRuleTooltips(lookup) {
+    var tip = null;
+    var active = null;
+
+    function ensureTip() {
+      if (tip) return tip;
+      tip = make("div", "term-tooltip dm-rule-tooltip");
+      tip.id = "dm-rule-tooltip";
+      tip.setAttribute("role", "tooltip");
+      tip.hidden = true;
+      body.appendChild(tip);
+      return tip;
     }
-    var list = make("div", "dm-tag-list");
-    Object.keys(RULES.weaponTagDefinitions).sort().forEach(function (key) {
-      var details = make("details", "dm-tag");
-      details.appendChild(make("summary", "", key));
-      details.appendChild(make("p", "", RULES.weaponTagDefinitions[key]));
-      list.appendChild(details);
+
+    function hide() {
+      if (tip) tip.hidden = true;
+      active = null;
+    }
+
+    function show(button) {
+      var entry = lookup[button.getAttribute("data-rule-key")];
+      if (!entry) return;
+      var node = ensureTip();
+      var detail = entry.paragraphs.join(" ").length > entry.tip.length + 24
+        ? " Click for the full rule."
+        : " Click to keep it open.";
+      node.textContent = entry.tip + detail;
+      node.hidden = false;
+      var rect = button.getBoundingClientRect();
+      var width = node.offsetWidth;
+      var height = node.offsetHeight;
+      var left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+      var top = rect.bottom + 6;
+      if (top + height > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - height - 6);
+      }
+      node.style.left = left + "px";
+      node.style.top = top + "px";
+      active = button;
+    }
+
+    document.addEventListener("mouseover", function (event) {
+      var button = event.target.closest(".dm-rule");
+      if (!button || active === button) return;
+      show(button);
     });
-    panel.appendChild(list);
-    return panel;
+    document.addEventListener("mouseout", function (event) {
+      var button = event.target.closest(".dm-rule");
+      if (!button) return;
+      if (event.relatedTarget && button.contains(event.relatedTarget)) return;
+      hide();
+    });
+    document.addEventListener("focusin", function (event) {
+      var button = event.target.closest(".dm-rule");
+      if (button) show(button);
+    });
+    document.addEventListener("focusout", function (event) {
+      if (event.target.closest(".dm-rule")) hide();
+    });
+    document.addEventListener("click", hide);
+    document.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", hide, { passive: true });
+    window.addEventListener("resize", hide);
+  }
+
+  function dmRuleWindows(onChange) {
+    var layer = null;
+    var windows = {};
+    var zCounter = 220;
+    var titleSeq = 0;
+    var notify = typeof onChange === "function" ? onChange : function () {};
+
+    window.addEventListener("resize", function () {
+      Object.keys(windows).forEach(function (key) {
+        var win = windows[key].win;
+        var left = parseFloat(win.style.left) || 0;
+        var top = parseFloat(win.style.top) || 0;
+        var maxLeft = Math.max(8, window.innerWidth - 96);
+        var maxTop = Math.max(8, window.innerHeight - 44);
+        if (left > maxLeft) win.style.left = Math.round(maxLeft) + "px";
+        if (top > maxTop) win.style.top = Math.round(maxTop) + "px";
+      });
+    });
+
+    function syncCount() {
+      var count = Object.keys(windows).length;
+      notify(count);
+    }
+
+    function ensureLayer() {
+      if (layer && layer.parentNode) return layer;
+      layer = make("div", "dm-windows");
+      layer.id = "dm-windows";
+      body.appendChild(layer);
+      return layer;
+    }
+
+    function raise(win) {
+      zCounter += 1;
+      win.style.zIndex = String(zCounter);
+      Object.keys(windows).forEach(function (key) {
+        var record = windows[key];
+        record.win.classList.toggle("dm-window--active", record.win === win);
+      });
+    }
+
+    function place(win, anchor) {
+      var width = Math.min(430, Math.max(300, window.innerWidth * 0.32));
+      var height = Math.min(420, Math.max(240, window.innerHeight * 0.48));
+      win.style.width = Math.round(width) + "px";
+      win.style.height = Math.round(height) + "px";
+      var left;
+      var top;
+      if (anchor) {
+        var rect = anchor.getBoundingClientRect();
+        left = rect.right + 12;
+        top = rect.top - 8;
+      } else {
+        left = (window.innerWidth - width) / 2;
+        top = 88;
+      }
+      if (left + width > window.innerWidth - 12) {
+        left = window.innerWidth - width - 12;
+      }
+      var cascade = Object.keys(windows).length % 6;
+      left += cascade * 14;
+      top += cascade * 12;
+      left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - width - 12));
+      top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - height - 12));
+      win.style.left = Math.round(left) + "px";
+      win.style.top = Math.round(top) + "px";
+    }
+
+    function close(key) {
+      var record = windows[key];
+      if (!record) return;
+      var hadFocus = record.win.contains(document.activeElement);
+      window.removeEventListener("pointermove", record.onMove);
+      window.removeEventListener("pointerup", record.onUp);
+      window.removeEventListener("pointercancel", record.onUp);
+      record.win.remove();
+      delete windows[key];
+      syncCount();
+      if (hadFocus && record.anchor && document.contains(record.anchor)) {
+        record.anchor.focus();
+      }
+    }
+
+    function closeAll() {
+      Object.keys(windows).forEach(close);
+    }
+
+    function open(entry, anchor) {
+      var existing = windows[entry.key];
+      if (existing) {
+        raise(existing.win);
+        existing.win.classList.remove("dm-window--pulse");
+        void existing.win.offsetWidth;
+        existing.win.classList.add("dm-window--pulse");
+        existing.win.focus();
+        return;
+      }
+
+      ensureLayer();
+      titleSeq += 1;
+      var titleId = "dm-window-title-" + titleSeq;
+      var win = make("section", "dm-window");
+      win.setAttribute("role", "dialog");
+      win.setAttribute("aria-modal", "false");
+      win.setAttribute("aria-labelledby", titleId);
+      win.tabIndex = -1;
+
+      var head = make("header", "dm-window__head");
+      var heading = make("h2", "dm-window__title", entry.title);
+      heading.id = titleId;
+      head.appendChild(heading);
+      head.appendChild(make("span", "chip dm-window__group", entry.group));
+      var closeButton = make("button", "dm-window__close", "×");
+      closeButton.type = "button";
+      closeButton.setAttribute("aria-label", "Close " + entry.title);
+      head.appendChild(closeButton);
+      win.appendChild(head);
+
+      var bodyWrap = make("div", "dm-window__body");
+      if (entry.paragraphs.length) {
+        entry.paragraphs.forEach(function (paragraph) {
+          bodyWrap.appendChild(makeRich("p", "", paragraph));
+        });
+      } else {
+        bodyWrap.appendChild(make("p", "empty-state", "No further detail is recorded for this rule."));
+      }
+      win.appendChild(bodyWrap);
+
+      if (entry.chapter) {
+        var foot = make("footer", "dm-window__foot");
+        foot.appendChild(el("a", "dm-window__link", "Read the full rules chapter",
+          chapterHref(entry.chapter)));
+        win.appendChild(foot);
+      }
+
+      win.appendChild(make("span", "dm-window__grip", ""));
+      layer.appendChild(win);
+      place(win, anchor);
+
+      var drag = null;
+      function onMove(event) {
+        if (!drag) return;
+        var left = drag.left + event.clientX - drag.startX;
+        var top = drag.top + event.clientY - drag.startY;
+        left = Math.min(Math.max(-win.offsetWidth + 96, left), window.innerWidth - 96);
+        top = Math.min(Math.max(0, top), window.innerHeight - 44);
+        win.style.left = Math.round(left) + "px";
+        win.style.top = Math.round(top) + "px";
+      }
+      function onUp() {
+        drag = null;
+      }
+
+      head.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0 || event.target.closest("button, a")) return;
+        raise(win);
+        drag = {
+          startX: event.clientX,
+          startY: event.clientY,
+          left: parseFloat(win.style.left) || 0,
+          top: parseFloat(win.style.top) || 0
+        };
+        event.preventDefault();
+      });
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      win.addEventListener("pointerdown", function () { raise(win); });
+      win.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          close(entry.key);
+        }
+      });
+      closeButton.addEventListener("click", function (event) {
+        event.stopPropagation();
+        close(entry.key);
+      });
+
+      windows[entry.key] = {
+        win: win,
+        onMove: onMove,
+        onUp: onUp,
+        anchor: anchor && document.contains(anchor) ? anchor : null
+      };
+      raise(win);
+      syncCount();
+      try {
+        win.focus({ preventScroll: true });
+      } catch (error) {
+        win.focus();
+      }
+    }
+
+    return {
+      open: open,
+      close: close,
+      closeAll: closeAll,
+      count: function () { return Object.keys(windows).length; }
+    };
+  }
+
+  function dmBuildRulesPanel(openRule) {
+    var lookup = {};
+    var panel = make("section", "dm-panel dm-panel--rules");
+    panel.id = "dm-rules";
+
+    var head = make("div", "dm-panel__head dm-rules-head");
+    head.appendChild(make("h2", "", "Rules"));
+    var closeAll = make("button", "button button--tiny button--ghost dm-rules-close", "Close all");
+    closeAll.type = "button";
+    closeAll.hidden = true;
+    head.appendChild(closeAll);
+    panel.appendChild(head);
+    panel.appendChild(make("p", "dm-rules-hint",
+      "Hover a name for a summary. Click it to open a movable window; keep as many open as you need."));
+
+    var host = make("div", "dm-rules-groups");
+    dmRuleGroups().forEach(function (group) {
+      var details = make("details", "dm-rules-group");
+      details.open = true;
+      var summary = make("summary", "dm-rules-group__head");
+      summary.appendChild(make("span", "dm-rules-group__title", group.title));
+      summary.appendChild(make("span", "dm-rules-group__count", String(group.items.length)));
+      details.appendChild(summary);
+
+      var list = make("div", "dm-rules-list");
+      group.items.forEach(function (entry) {
+        lookup[entry.key] = entry;
+        var button = make("button", "dm-rule");
+        button.type = "button";
+        button.setAttribute("data-rule-key", entry.key);
+        button.setAttribute("aria-haspopup", "dialog");
+        button.appendChild(make("span", "dm-rule__name", entry.title));
+        button.appendChild(makeRich("span", "dm-rule__print", entry.paragraphs.join(" ")));
+        button.addEventListener("click", function () {
+          openRule(entry, button);
+        });
+        list.appendChild(button);
+      });
+      details.appendChild(list);
+      host.appendChild(details);
+    });
+    panel.appendChild(host);
+
+    return { panel: panel, lookup: lookup, closeAll: closeAll };
+  }
+
+  function dmSanitizeCustomTables(list) {
+    if (!Array.isArray(list)) return [];
+    var used = {};
+    var tables = [];
+    list.slice(0, DM_MAX_CUSTOM_TABLES).forEach(function (candidate) {
+      if (!candidate || typeof candidate !== "object") return;
+      var label = String(candidate.label || "").replace(/\s+/g, " ").trim().slice(0, 80);
+      if (!label) return;
+      var die = dmNormalizeDie(candidate.die) || "2d6";
+      var rows = [];
+      (Array.isArray(candidate.rows) ? candidate.rows : []).slice(0, DM_MAX_CUSTOM_ROWS)
+        .forEach(function (row) {
+          if (!row || typeof row !== "object") return;
+          var range = dmNormalizeRange(row.range);
+          var text = String(row.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+          if (range && text) rows.push({ range: range, text: text });
+        });
+      if (!rows.length) return;
+      var id = String(candidate.id || "").trim() || dmNewTableId();
+      while (used[id]) id = dmNewTableId();
+      used[id] = true;
+      tables.push({ id: id, label: label, die: die, rows: rows });
+    });
+    return tables;
+  }
+
+  function dmResult(container, kind, title, roll, body, monster, tableLabel) {
+    container.replaceChildren();
+    container.hidden = false;
+    container.className = "roll-result dm-roll-result roll-result--" + kind;
+    var kicker = make("p", "chapter__kicker dm-roll-result__kicker");
+    kicker.appendChild(make("span", "", tableLabel || "Roll"));
+    kicker.appendChild(make("span", "", roll || ""));
+    container.appendChild(kicker);
+    container.appendChild(make("h2", "roll-result__title", title));
+    if (body) container.appendChild(make("p", "roll-result__body", body));
+    if (monster) {
+      var card = make("div", "roll-result__creature");
+      card.appendChild(make("span", "chip", "Bestiary · p. " + monster.page));
+      card.appendChild(make("span", "chip", "BOD " + statValue(monster.attributes.BOD) +
+        " · AGL " + statValue(monster.attributes.AGL) +
+        " · SOL " + statValue(monster.attributes.SOL) +
+        " · WIT " + statValue(monster.attributes.WIT)));
+      card.appendChild(el("a", "button button--ghost button--tiny",
+        "Open " + displayTitle(monster.name), bestiaryHref(monster.slug)));
+      container.appendChild(card);
+    }
+  }
+
+  function rollEncounterRow(table) {
+    var spec = String((table.header && table.header[0]) || "d666").toLowerCase();
+    var total;
+    var display;
+    if (spec.indexOf("d666") !== -1) {
+      var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
+      total = digits[0] * 100 + digits[1] * 10 + digits[2];
+      display = "d666: " + digits.join(" · ") + " → " + total;
+    } else {
+      var match = spec.match(/(\d+)d(\d+)/);
+      var count = match ? Number(match[1]) : 2;
+      var sides = match ? Number(match[2]) : 6;
+      total = dice(count, sides);
+      display = count + "d" + sides + ": " + total;
+    }
+    var row = table.rows.find(function (candidate) {
+      var range = String(candidate.roll).match(/^(\d+)(?:-(\d+))?(\+)?$/);
+      if (!range) return false;
+      var low = Number(range[1]);
+      var high = range[2] ? Number(range[2]) : low;
+      return range[3] ? total >= low : total >= low && total <= high;
+    });
+    return { total: total, display: display, row: row || null };
+  }
+
+
+  function createDmRoller(options) {
+    options = options || {};
+    var panels = BOOK.encounters && BOOK.encounters.tables ? BOOK.encounters.tables : [];
+    var builtinTables = BOOK.rollTables || [];
+    var requested = options.table || new URLSearchParams(window.location.search).get("table");
+    var table = panels.find(function (candidate) {
+      return candidate.label === requested;
+    }) || panels[0] || null;
+    var notify = typeof options.onChange === "function" ? options.onChange : function () {};
+    var customTables = [];
+    var state = { table: table ? table.label : "", allTable: "b0", history: [] };
+
+    var panel = make("section", "dm-panel dm-panel--encounters dm-panel--rolling");
+    panel.id = "dm-encounters";
+    var panelHead = make("div", "dm-panel__head");
+    panelHead.appendChild(make("h2", "", "Roller"));
+    panelHead.appendChild(make("span", "chip", "encounters · tables · weather"));
+    panel.appendChild(panelHead);
+
+    var encounterSection = make("section", "dm-roll-section");
+    var encounterHead = make("div", "dm-roll-section__head");
+    encounterHead.appendChild(make("h3", "", "Encounter"));
+    encounterHead.appendChild(make("span", "dm-roll-section__meta", "d666 tables"));
+    encounterSection.appendChild(encounterHead);
+
+    var encounterResult = make("section", "roll-result dm-roll-result");
+    encounterResult.hidden = true;
+    encounterResult.setAttribute("aria-live", "polite");
+    var encounterSelect = null;
+    var encounterDetails = null;
+
+    function showEncounterTable() {
+      if (!encounterDetails || !table) return;
+      encounterDetails.replaceChildren();
+      encounterDetails.appendChild(make("summary", "",
+        table.label + " · " + table.rows.length + " entries"));
+      encounterDetails.appendChild(renderTable({
+        header: table.header,
+        rows: table.rows.map(function (row) { return [row.roll, row.text]; }),
+        page: table.page || 0
+      }));
+    }
+
+    function rollEncounter() {
+      if (!table) return;
+      var rolled = rollEncounterRow(table);
+      if (!rolled.row) {
+        dmResult(encounterResult, "error", "No encounter on that roll", rolled.display,
+          "The table has no entry covering " + rolled.total + ". Roll again.", null, table.label);
+        return;
+      }
+      var row = rolled.row;
+      var monster = row.creature ? bestiaryBySlug.get(row.creature) : null;
+      var count = rollFormula(row.count);
+      var title = row.creatureName || row.tag || "Encounter";
+      if (row.creatureName && count !== null) title = count + " × " + row.creatureName;
+      var facts = [];
+      if (count !== null) facts.push("Count rolled: " + count + " (" + row.count + ")");
+      if (row.renown !== null && row.renown !== undefined) facts.push("Renown " + row.renown);
+      var body = row.text + (facts.length ? " — " + facts.join(" · ") : "");
+      dmResult(encounterResult, "encounter", title, rolled.display, body, monster, table.label);
+      addHistory({ roll: rolled.display, title: title });
+    }
+
+    if (table) {
+      var encounterControls = make("div", "generator-controls generator-controls--dm");
+      var encounterField = make("label", "field");
+      encounterField.appendChild(make("span", "field__label", "Encounter table"));
+      encounterSelect = make("select", "input");
+      panels.forEach(function (candidate) {
+        var option = make("option", "", candidate.label);
+        option.value = candidate.label;
+        encounterSelect.appendChild(option);
+      });
+      encounterSelect.value = table.label;
+      encounterField.appendChild(encounterSelect);
+      encounterControls.appendChild(encounterField);
+
+      var rollButton = make("button", "button", "Roll encounter");
+      rollButton.type = "button";
+      encounterControls.appendChild(rollButton);
+
+      var quick = make("div", "dm-roll-quick");
+      var weatherButton = make("button", "button button--ghost button--tiny", "Weather");
+      weatherButton.type = "button";
+      var zoneButton = make("button", "button button--ghost button--tiny", "Zone");
+      zoneButton.type = "button";
+      quick.appendChild(weatherButton);
+      quick.appendChild(zoneButton);
+      encounterControls.appendChild(quick);
+      encounterSection.appendChild(encounterControls);
+      encounterSection.appendChild(encounterResult);
+
+      encounterDetails = make("details", "source-details table-details dm-table-view");
+      encounterSection.appendChild(encounterDetails);
+      panel.appendChild(encounterSection);
+
+      rollButton.addEventListener("click", rollEncounter);
+      encounterSelect.addEventListener("change", function () {
+        table = panels.find(function (candidate) {
+          return candidate.label === encounterSelect.value;
+        }) || panels[0];
+        state.table = table.label;
+        showEncounterTable();
+        if (options.updateUrl !== false) {
+          var url = new URL(window.location.href);
+          url.searchParams.set("table", table.label);
+          window.history.replaceState({}, "", url);
+        }
+        notify();
+      });
+
+      weatherButton.addEventListener("click", function () {
+        var rolled = dmRollDie("2d6");
+        var row = dmArrayRow(BOOK.dm.weatherTable.rows, rolled.total);
+        if (!row) return;
+        dmResult(encounterResult, "weather", row[1], rolled.display,
+          "Weather phenomena for the next cycle.", null, "Weather");
+        addHistory({ roll: rolled.display, title: row[1] });
+      });
+
+      zoneButton.addEventListener("click", function () {
+        var rolled = dmRollDie("d66");
+        var row = dmArrayRow(BOOK.dm.zoneTable.rows, rolled.total);
+        if (!row) return;
+        dmResult(encounterResult, "zone", row[1], rolled.display,
+          "The next unexplored hex the crew enters.", null, "Zone type");
+        addHistory({ roll: rolled.display, title: row[1] });
+      });
+    } else {
+      encounterSection.appendChild(make("p", "empty-state", "No encounter tables are available."));
+      panel.appendChild(encounterSection);
+    }
+
+    /* Built-in roll tables */
+    var tableSection = make("section", "dm-roll-section");
+    var tableHead = make("div", "dm-roll-section__head");
+    tableHead.appendChild(make("h3", "", "Table roller"));
+    tableHead.appendChild(make("span", "dm-roll-section__meta",
+      builtinTables.length + " built-in"));
+    tableSection.appendChild(tableHead);
+
+    var tableResult = make("section", "roll-result dm-roll-result");
+    tableResult.hidden = true;
+    tableResult.setAttribute("aria-live", "polite");
+    var allSelect = null;
+    var tableDetails = null;
+
+    function showAllTable() {
+      if (!tableDetails || !allSelect) return;
+      var selected = builtinTables[Number(allSelect.value)] || builtinTables[0];
+      if (!selected) return;
+      tableDetails.replaceChildren();
+      tableDetails.appendChild(make("summary", "",
+        selected.label + " · " + selected.die + " · p. " + selected.page));
+      tableDetails.appendChild(renderTable({
+        header: selected.header,
+        rows: selected.rows,
+        page: selected.page
+      }));
+      tableDetails.appendChild(el("a", "button button--ghost button--tiny",
+        "Read the chapter", chapterHref(selected.chapter)));
+    }
+
+    function rollBuiltinTable() {
+      if (!allSelect) return;
+      var selected = builtinTables[Number(allSelect.value)] || builtinTables[0];
+      if (!selected) return;
+      var rolled = dmRollDie(selected.die);
+      var row = (selected.rows || []).find(function (candidate) {
+        return dmRangeMatches(candidate[selected.rollIndex], rolled.total);
+      }) || null;
+      if (!row) {
+        dmResult(tableResult, "error", "No row on that roll", rolled.display,
+          "Rolled " + rolled.total + ", which the table does not cover.", null, selected.label);
+        return;
+      }
+      var text = row[selected.textIndex] || "";
+      var tag = selected.tagIndex !== null && selected.tagIndex !== undefined
+        ? row[selected.tagIndex] : "";
+      var title = tag || text;
+      var body = tag ? text : "p. " + selected.page;
+      dmResult(tableResult, "table", title, rolled.display, body, null, selected.label);
+      addHistory({ roll: rolled.display, title: title });
+    }
+
+    if (builtinTables.length) {
+      var tableControls = make("div", "generator-controls generator-controls--dm");
+      var tableField = make("label", "field");
+      tableField.appendChild(make("span", "field__label", "Roll table"));
+      allSelect = make("select", "input");
+      builtinTables.forEach(function (candidate, index) {
+        var option = make("option", "", candidate.label + " · " + candidate.die);
+        option.value = String(index);
+        allSelect.appendChild(option);
+      });
+      tableField.appendChild(allSelect);
+      tableControls.appendChild(tableField);
+      var tableRollButton = make("button", "button", "Roll table");
+      tableRollButton.type = "button";
+      tableControls.appendChild(tableRollButton);
+      tableSection.appendChild(tableControls);
+      tableSection.appendChild(tableResult);
+
+      tableDetails = make("details", "source-details table-details dm-table-view");
+      tableSection.appendChild(tableDetails);
+      panel.appendChild(tableSection);
+
+      allSelect.addEventListener("change", function () {
+        state.allTable = "b" + allSelect.value;
+        showAllTable();
+        notify();
+      });
+      tableRollButton.addEventListener("click", rollBuiltinTable);
+    } else {
+      tableSection.appendChild(make("p", "empty-state", "No roll tables are available."));
+      panel.appendChild(tableSection);
+    }
+
+    /* Custom tables */
+    var customSection = make("section", "dm-roll-section dm-roll-section--custom");
+    var customHead = make("div", "dm-roll-section__head");
+    customHead.appendChild(make("h3", "", "My tables"));
+    var customMeta = make("span", "dm-roll-section__meta", "0 tables");
+    customHead.appendChild(customMeta);
+    var newTableButton = make("button", "button button--tiny", "New table");
+    newTableButton.type = "button";
+    customHead.appendChild(newTableButton);
+    customSection.appendChild(customHead);
+    customSection.appendChild(make("p", "dm-roll-hint",
+      "Build your own tables here. Only tables you create can be deleted."));
+
+    var customResult = make("section", "roll-result dm-roll-result");
+    customResult.hidden = true;
+    customResult.setAttribute("aria-live", "polite");
+    customSection.appendChild(customResult);
+
+    var customList = make("div", "dm-custom-tables");
+    var customEmpty = make("p", "empty-state", "No custom tables yet. Add one for loot, rumors, or anything else.");
+    customSection.appendChild(customEmpty);
+    customSection.appendChild(customList);
+
+    var form = make("form", "dm-table-form");
+    form.hidden = true;
+    var formFields = make("div", "dm-table-form__grid");
+    var nameField = make("label", "field");
+    nameField.appendChild(make("span", "field__label", "Table name"));
+    var nameInput = make("input", "input");
+    nameInput.type = "text";
+    nameInput.maxLength = 80;
+    nameInput.placeholder = "Ruined mall loot";
+    nameField.appendChild(nameInput);
+    formFields.appendChild(nameField);
+    var dieField = make("label", "field");
+    dieField.appendChild(make("span", "field__label", "Die"));
+    var dieSelect = make("select", "input");
+    DM_DIE_OPTIONS.forEach(function (die) {
+      var option = make("option", "", die);
+      option.value = die;
+      dieSelect.appendChild(option);
+    });
+    dieSelect.value = "2d6";
+    dieField.appendChild(dieSelect);
+    formFields.appendChild(dieField);
+    form.appendChild(formFields);
+
+    var rowsHead = make("div", "dm-table-form__rows-head");
+    rowsHead.appendChild(make("span", "", "Roll"));
+    rowsHead.appendChild(make("span", "", "Result"));
+    form.appendChild(rowsHead);
+    var rowsHost = make("div", "dm-table-rows");
+    form.appendChild(rowsHost);
+
+    function addTableRow(values) {
+      values = values || {};
+      var row = make("div", "dm-table-row");
+      var rangeInput = make("input", "input dm-table-row__range");
+      rangeInput.type = "text";
+      rangeInput.maxLength = 12;
+      rangeInput.placeholder = "2-6";
+      rangeInput.value = values.range || "";
+      rangeInput.setAttribute("aria-label", "Roll range");
+      var textInput = make("input", "input dm-table-row__text");
+      textInput.type = "text";
+      textInput.maxLength = 200;
+      textInput.placeholder = "Result";
+      textInput.value = values.text || "";
+      textInput.setAttribute("aria-label", "Result");
+      var remove = make("button", "dm-table-row__remove", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Remove row");
+      remove.addEventListener("click", function () {
+        row.remove();
+        if (!rowsHost.querySelector(".dm-table-row")) addTableRow();
+      });
+      row.appendChild(rangeInput);
+      row.appendChild(textInput);
+      row.appendChild(remove);
+      rowsHost.appendChild(row);
+      return row;
+    }
+    addTableRow();
+    addTableRow();
+
+    var addRowButton = make("button", "button button--tiny button--ghost", "+ Add row");
+    addRowButton.type = "button";
+    addRowButton.addEventListener("click", function () {
+      var row = addTableRow();
+      var input = row.querySelector(".dm-table-row__range");
+      if (input) input.focus();
+    });
+    form.appendChild(addRowButton);
+    form.appendChild(make("p", "dm-table-form__hint",
+      "Ranges look like 2, 3-5, or 6+. Rows that are completely blank are ignored."));
+
+    var formStatus = make("p", "dm-table-form__status");
+    formStatus.setAttribute("role", "status");
+    formStatus.setAttribute("aria-live", "polite");
+    form.appendChild(formStatus);
+
+    var formActions = make("div", "dm-table-form__actions");
+    var saveTableButton = make("button", "button button--tiny", "Save table");
+    saveTableButton.type = "submit";
+    var cancelTableButton = make("button", "button button--tiny button--ghost", "Cancel");
+    cancelTableButton.type = "button";
+    formActions.appendChild(saveTableButton);
+    formActions.appendChild(cancelTableButton);
+    form.appendChild(formActions);
+    customSection.appendChild(form);
+    panel.appendChild(customSection);
+
+    var customStatus = make("p", "dm-table-form__status dm-custom-status");
+    customStatus.setAttribute("role", "status");
+    customStatus.setAttribute("aria-live", "polite");
+    customSection.insertBefore(customStatus, customList);
+
+    function setFormStatus(message, kind) {
+      formStatus.textContent = message;
+      formStatus.dataset.kind = kind || "";
+    }
+
+    function resetForm() {
+      nameInput.value = "";
+      dieSelect.value = "2d6";
+      rowsHost.replaceChildren();
+      addTableRow();
+      addTableRow();
+      setFormStatus("", "");
+    }
+
+    function hideForm() {
+      form.hidden = true;
+      newTableButton.textContent = "New table";
+      resetForm();
+    }
+
+    function showForm() {
+      form.hidden = false;
+      newTableButton.textContent = "Cancel";
+      customStatus.textContent = "";
+      customStatus.dataset.kind = "";
+      form.scrollIntoView({ block: "nearest" });
+      nameInput.focus();
+    }
+
+    newTableButton.addEventListener("click", function () {
+      if (form.hidden) showForm();
+      else hideForm();
+    });
+    cancelTableButton.addEventListener("click", hideForm);
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var label = nameInput.value.replace(/\s+/g, " ").trim();
+      if (!label) {
+        setFormStatus("Give the table a name first.", "error");
+        nameInput.focus();
+        return;
+      }
+      var duplicate = customTables.some(function (candidate) {
+        return candidate.label.toLowerCase() === label.toLowerCase();
+      });
+      if (duplicate) {
+        setFormStatus("You already have a table called “" + label + "”.", "error");
+        nameInput.focus();
+        return;
+      }
+      var rows = [];
+      var problem = "";
+      rowsHost.querySelectorAll(".dm-table-row").forEach(function (row) {
+        if (problem) return;
+        var rangeValue = row.querySelector(".dm-table-row__range").value.trim();
+        var textValue = row.querySelector(".dm-table-row__text").value.trim();
+        if (!rangeValue && !textValue) return;
+        if (!rangeValue || !textValue) {
+          problem = "Every row needs both a roll range and a result.";
+          return;
+        }
+        var range = dmNormalizeRange(rangeValue);
+        if (!range) {
+          problem = "“" + rangeValue + "” is not a valid range. Try 2, 3-5, or 6+.";
+          return;
+        }
+        rows.push({ range: range, text: textValue.slice(0, 200) });
+      });
+      if (!problem && !rows.length) {
+        problem = "Add at least one row before saving the table.";
+      }
+      if (problem) {
+        setFormStatus(problem, "error");
+        return;
+      }
+      customTables.push({
+        id: dmNewTableId(),
+        label: label.slice(0, 80),
+        die: dieSelect.value,
+        rows: rows
+      });
+      renderCustomTables();
+      hideForm();
+      customStatus.textContent = "Added “" + label + "”.";
+      customStatus.dataset.kind = "ok";
+      notify();
+    });
+
+    function renderCustomTables() {
+      customList.replaceChildren();
+      customEmpty.hidden = customTables.length > 0;
+      customMeta.textContent = customTables.length + (customTables.length === 1 ? " table" : " tables");
+      customTables.forEach(function (custom) {
+        var card = make("article", "dm-custom-table");
+        var cardHead = make("div", "dm-custom-table__head");
+        cardHead.appendChild(make("span", "dm-custom-table__name", custom.label));
+        cardHead.appendChild(make("span", "chip",
+          custom.die + " · " + custom.rows.length + " rows"));
+        var rollButton = make("button", "button button--tiny", "Roll");
+        rollButton.type = "button";
+        rollButton.addEventListener("click", function () { rollCustom(custom); });
+        var deleteButton = make("button",
+          "button button--tiny button--ghost dm-custom-table__delete", "Delete");
+        deleteButton.type = "button";
+        deleteButton.addEventListener("click", function () { deleteCustom(custom); });
+        cardHead.appendChild(rollButton);
+        cardHead.appendChild(deleteButton);
+        card.appendChild(cardHead);
+
+        var rowsDetails = make("details",
+          "source-details table-details dm-custom-table__rows");
+        rowsDetails.appendChild(make("summary", "", "View table"));
+        rowsDetails.appendChild(renderTable({
+          header: [custom.die, "Result"],
+          rows: custom.rows.map(function (row) { return [row.range, row.text]; }),
+          page: 0
+        }));
+        card.appendChild(rowsDetails);
+        customList.appendChild(card);
+      });
+    }
+
+    function rollCustom(custom) {
+      var rolled = dmRollDie(custom.die);
+      var row = dmObjectRow(custom.rows, rolled.total);
+      if (!row) {
+        dmResult(customResult, "error", "No row on that roll", rolled.display,
+          "Rolled " + rolled.total + ", which “" + custom.label + "” does not cover.",
+          null, custom.label);
+        return;
+      }
+      dmResult(customResult, "table", row.text, rolled.display,
+        "From “" + custom.label + "”.", null, custom.label);
+      addHistory({ roll: rolled.display, title: row.text });
+    }
+
+    function deleteCustom(custom) {
+      if (!window.confirm("Delete the table “" + custom.label + "”? This cannot be undone.")) {
+        return;
+      }
+      customTables = customTables.filter(function (candidate) {
+        return candidate.id !== custom.id;
+      });
+      customResult.hidden = true;
+      renderCustomTables();
+      customStatus.textContent = "Deleted “" + custom.label + "”.";
+      customStatus.dataset.kind = "ok";
+      notify();
+    }
+
+    /* Recent rolls */
+    var historySection = make("section", "dm-roll-section dm-roll-section--history");
+    var historyHead = make("div", "dm-roll-section__head");
+    historyHead.appendChild(make("h3", "", "Recent rolls"));
+    var clearHistory = make("button", "button button--tiny button--ghost", "Clear");
+    clearHistory.type = "button";
+    historyHead.appendChild(clearHistory);
+    historySection.appendChild(historyHead);
+    var historyEmpty = make("p", "empty-state", "Nothing rolled yet.");
+    var historyList = make("ol", "roll-history");
+    historySection.appendChild(historyEmpty);
+    historySection.appendChild(historyList);
+    panel.appendChild(historySection);
+
+    function renderHistory() {
+      historyList.replaceChildren();
+      state.history.forEach(function (entry) {
+        var item = make("li", "roll-history__item");
+        item.appendChild(make("span", "chip", entry.roll));
+        item.appendChild(make("span", "", entry.title));
+        historyList.appendChild(item);
+      });
+      historyEmpty.hidden = state.history.length > 0;
+    }
+
+    function addHistory(entry) {
+      if (!entry || (!entry.roll && !entry.title)) return;
+      state.history.unshift({ roll: String(entry.roll || ""), title: String(entry.title || "") });
+      state.history = state.history.slice(0, 8);
+      renderHistory();
+      notify();
+    }
+
+    clearHistory.addEventListener("click", function () {
+      state.history = [];
+      renderHistory();
+      notify();
+    });
+
+    /* Odds reference */
+    var neverChapter = (BOOK.chapters || []).find(function (chapter) {
+      return chapter.id === "never-tell-me-the-odds";
+    });
+    var neverTable = neverChapter && neverChapter.blocks.find(function (block) {
+      return block.type === "table";
+    });
+    if (neverTable) {
+      var odds = make("details", "source-details table-details dm-odds");
+      odds.appendChild(make("summary", "", "Never Tell Me the Odds · probability reference"));
+      odds.appendChild(make("p", "section-note",
+        "Percent chance of rolling at least the listed number of successes on 1–6 d6s."));
+      odds.appendChild(renderTable(neverTable));
+      panel.appendChild(odds);
+    }
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key.toLowerCase() !== "r") return;
+      if (event.defaultPrevented) return;
+      var target = event.target;
+      if (target && target.closest && target.closest(
+        "input,textarea,select,[contenteditable],.dm-window,.dm-table-form")) {
+        return;
+      }
+      rollEncounter();
+    });
+
+    function getState() {
+      return {
+        table: state.table,
+        allTable: state.allTable,
+        history: state.history.slice(),
+        tables: customTables.map(function (custom) {
+          return {
+            id: custom.id,
+            label: custom.label,
+            die: custom.die,
+            rows: custom.rows.map(function (row) {
+              return { range: row.range, text: row.text };
+            })
+          };
+        })
+      };
+    }
+
+    function setState(data) {
+      if (!data || typeof data !== "object") return;
+      if (encounterSelect) {
+        var nextTable = panels.find(function (candidate) {
+          return candidate.label === data.table;
+        });
+        if (nextTable) {
+          table = nextTable;
+          encounterSelect.value = table.label;
+          state.table = table.label;
+          showEncounterTable();
+        }
+      }
+      if (Array.isArray(data.history)) {
+        state.history = data.history.filter(function (entry) {
+          return entry && typeof entry === "object" && (entry.roll || entry.title);
+        }).slice(0, 8).map(function (entry) {
+          return { roll: String(entry.roll || ""), title: String(entry.title || "") };
+        });
+        renderHistory();
+      }
+      if (allSelect && data.allTable !== undefined && data.allTable !== null && data.allTable !== "") {
+        var raw = String(data.allTable);
+        var match = raw.match(/^b(\d+)$/);
+        var index = match ? Number(match[1]) : Number(raw);
+        if (!Number.isNaN(index) && builtinTables[index]) {
+          allSelect.value = String(index);
+          state.allTable = "b" + index;
+          showAllTable();
+        }
+      }
+      customTables = dmSanitizeCustomTables(data.tables);
+      renderCustomTables();
+    }
+
+    if (table) state.table = table.label;
+    if (allSelect) {
+      showAllTable();
+      state.allTable = "b" + allSelect.value;
+    }
+    if (table) showEncounterTable();
+    renderCustomTables();
+    renderHistory();
+
+    return {
+      panel: panel,
+      getState: getState,
+      setState: setState
+    };
   }
 
   function initDmScreen() {
-    var dm = BOOK.dm;
     body.classList.add("dm-dashboard");
-    var header = pageHeader(
-      "Run the table · printable",
-      "DM screen",
-      "Conditions, actions, encounters, exhaustion, travel, all roll tables, and session notes — the rules and rolls that come up every session."
-    );
-    chapterEl.appendChild(header);
+
+    var rules = null;
+    function updateRuleCount(count) {
+      if (!rules) return;
+      rules.closeAll.hidden = count === 0;
+      rules.closeAll.textContent = count
+        ? "Close all (" + count + ")"
+        : "Close all";
+    }
+    var windows = dmRuleWindows(updateRuleCount);
+    rules = dmBuildRulesPanel(function (entry, anchor) {
+      windows.open(entry, anchor);
+    });
+    rules.closeAll.addEventListener("click", function () {
+      windows.closeAll();
+    });
+    dmBindRuleTooltips(rules.lookup);
 
     var dmToolbar = make("div", "dm-toolbar");
     var dmToolbarTitle = make("div", "dm-toolbar__title");
@@ -7844,109 +9387,7 @@
     dmToolbar.appendChild(actions);
     chapterEl.appendChild(dmToolbar);
 
-    var dashboard = make("div", "dm-dashboard-grid");
-
-    var conditions = make("section", "dm-panel");
-    conditions.id = "dm-conditions";
-    conditions.appendChild(make("h2", "", "Conditions"));
-    var conditionControls = make("div", "dm-controls");
-    var expandConditions = make("button", "button button--tiny", "Expand all");
-    expandConditions.type = "button";
-    var collapseConditions = make("button", "button button--tiny", "Collapse all");
-    collapseConditions.type = "button";
-    conditionControls.appendChild(expandConditions);
-    conditionControls.appendChild(collapseConditions);
-    conditions.appendChild(conditionControls);
-    var conditionList = make("div", "condition-list");
-    dm.conditions.forEach(function (condition) {
-      var details = make("details", "condition");
-      details.appendChild(make("summary", "", condition.name));
-      details.appendChild(make("p", "", condition.text));
-      conditionList.appendChild(details);
-    });
-    conditions.appendChild(conditionList);
-    dashboard.appendChild(conditions);
-
-    expandConditions.addEventListener("click", function () {
-      conditionList.querySelectorAll(".condition").forEach(function (details) { details.open = true; });
-    });
-    collapseConditions.addEventListener("click", function () {
-      conditionList.querySelectorAll(".condition").forEach(function (details) { details.open = false; });
-    });
-
-    var actionsPanel = make("section", "dm-panel");
-    actionsPanel.id = "dm-actions";
-    actionsPanel.appendChild(make("h2", "", "Actions"));
-    var actionControls = make("div", "dm-controls");
-    var expandActions = make("button", "button button--tiny", "Expand all");
-    expandActions.type = "button";
-    var collapseActions = make("button", "button button--tiny", "Collapse all");
-    collapseActions.type = "button";
-    actionControls.appendChild(expandActions);
-    actionControls.appendChild(collapseActions);
-    actionsPanel.appendChild(actionControls);
-    var categories = {};
-    dm.actions.forEach(function (action) {
-      categories[action.category] = categories[action.category] || [];
-      categories[action.category].push(action);
-    });
-    Object.keys(categories).forEach(function (category) {
-      var group = make("div", "action-group");
-      group.appendChild(make("h3", "", category));
-      categories[category].forEach(function (action) {
-        var details = make("details", "condition");
-        details.appendChild(make("summary", "", action.name));
-        details.appendChild(make("p", "", action.text));
-        group.appendChild(details);
-      });
-      actionsPanel.appendChild(group);
-    });
-    dashboard.appendChild(actionsPanel);
-
-    expandActions.addEventListener("click", function () {
-      actionsPanel.querySelectorAll(".condition").forEach(function (details) { details.open = true; });
-    });
-    collapseActions.addEventListener("click", function () {
-      actionsPanel.querySelectorAll(".condition").forEach(function (details) { details.open = false; });
-    });
-
-    var encounter = createEncounterTools(dashboard, { onChange: scheduleSave });
-
-    var exhaustion = make("section", "dm-panel");
-    exhaustion.id = "dm-exhaustion";
-    exhaustion.appendChild(make("h2", "", "Exhaustion"));
-    var exhaustList = make("ol", "exhaustion-list");
-    dm.exhaustion.forEach(function (stage) {
-      var item = make("li");
-      item.appendChild(make("strong", "", "Stage " + stage.stage + ": "));
-      item.appendChild(document.createTextNode(stage.text));
-      exhaustList.appendChild(item);
-    });
-    exhaustion.appendChild(exhaustList);
-    dashboard.appendChild(exhaustion);
-
-    var travelPanel = make("section", "dm-panel dm-panel--travel");
-    travelPanel.id = "dm-travel";
-    travelPanel.appendChild(make("h2", "", "Travel quick reference"));
-    travelPanel.appendChild(make("p", "section-note",
-      "Hover, focus, or tap a topic for the full rules."));
-    [
-      ["Distance",
-       "Melee, close, far, v far, distant. A Move Action shifts one range; Difficult Terrain makes it a Major Action. Most fights start at far range.",
-       dm.distance],
-      ["Light",
-       "Dim light: far-range interactions have Difficulty and v-far creatures are blind. Bright light: creatures in melee are blind and ranged attacks at close have Difficulty.",
-       dm.light],
-      ["Travel & cycles",
-       "Unexplored Zone: 2 hours. Explored Zone: 1 hour; roads halve that. Seriously Difficult Terrain adds 1 hour. Eight hours — about four explored Zones — is one cycle.",
-       dm.travel],
-      ["Rests",
-       "A Rest consumes 1 Ration. Each hour, a damaged character regains 3 + BOD Fatigue and loses 1 Stress. Full recovery requires a Safe Zone Downtime of one cycle.",
-       dm.rest]
-    ].forEach(function (entry) {
-      travelPanel.appendChild(dmQuickRef(entry[0], entry[1], entry[2]));
-    });
-    dashboard.appendChild(travelPanel);
+    var roller = createDmRoller({ onChange: scheduleSave });
 
     var notesPanel = make("section", "dm-panel dm-panel--notes");
     notesPanel.id = "dm-notes";
@@ -7959,17 +9400,19 @@
     notesField.placeholder = "Debts, promises, NPC names, clues, and what the crew broke this session…";
     notesField.setAttribute("aria-label", "Session notes");
     notesPanel.appendChild(notesField);
-    dashboard.appendChild(notesPanel);
-    dashboard.appendChild(dmQuickRulesPanel());
-    dashboard.appendChild(dmTagPanel());
-    chapterEl.appendChild(dashboard);
+
+    var grid = make("div", "dm-screen-grid");
+    grid.appendChild(rules.panel);
+    grid.appendChild(roller.panel);
+    grid.appendChild(notesPanel);
+    chapterEl.appendChild(grid);
 
     function collectDm() {
       return {
         version: 1,
         savedAt: new Date().toISOString(),
         notes: notesField.value,
-        encounter: encounter.getState()
+        encounter: roller.getState()
       };
     }
 
@@ -7979,7 +9422,7 @@
       var hasEncounter = data.encounter && typeof data.encounter === "object";
       if (!hasNotes && !hasEncounter) return false;
       notesField.value = hasNotes ? data.notes : "";
-      if (hasEncounter) encounter.setState(data.encounter);
+      if (hasEncounter) roller.setState(data.encounter);
       return true;
     }
 
@@ -8053,414 +9496,6 @@
     document.title = "DM screen — Welcome to the Blackout";
   }
 
-  /* ---------- Encounter tools ---------- */
-
-  function rollEncounterRow(table) {
-    var spec = String((table.header && table.header[0]) || "d666").toLowerCase();
-    var total;
-    var display;
-    if (spec.indexOf("d666") !== -1) {
-      var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
-      total = digits[0] * 100 + digits[1] * 10 + digits[2];
-      display = "d666: " + digits.join(" · ") + " → " + total;
-    } else {
-      var match = spec.match(/(\d+)d(\d+)/);
-      var count = match ? Number(match[1]) : 2;
-      var sides = match ? Number(match[2]) : 6;
-      total = dice(count, sides);
-      display = count + "d" + sides + ": " + total;
-    }
-    var row = table.rows.find(function (candidate) {
-      var range = String(candidate.roll).match(/^(\d+)(?:-(\d+))?(\+)?$/);
-      if (!range) return false;
-      var low = Number(range[1]);
-      var high = range[2] ? Number(range[2]) : low;
-      return range[3] ? total >= low : total >= low && total <= high;
-    });
-    return { total: total, display: display, row: row || null };
-  }
-
-  function createEncounterTools(host, options) {
-    options = options || {};
-    var tables = BOOK.encounters.tables || [];
-    var requested = options.table || new URLSearchParams(window.location.search).get("table");
-    var table = tables.find(function (candidate) { return candidate.label === requested; }) || tables[0];
-    var state = { table: table ? table.label : "", history: [], allTable: "" };
-    var notify = typeof options.onChange === "function" ? options.onChange : function () {};
-    var allSelect = null;
-
-    var panel = make("section", "dm-panel dm-panel--encounters dm-panel--rolling");
-    panel.id = "dm-encounters";
-    var panelHead = make("div", "dm-panel__head");
-    panelHead.appendChild(make("h2", "", "Roll"));
-    panelHead.appendChild(make("span", "chip", "encounters · tables · weather"));
-    panel.appendChild(panelHead);
-
-    if (!table) {
-      panel.appendChild(make("p", "empty-state", "No encounter tables are available."));
-      host.appendChild(panel);
-      return {
-        panel: panel,
-        getState: function () { return { table: "", allTable: "", history: [] }; },
-        setState: function () {}
-      };
-    }
-
-    var control = make("div", "generator-controls generator-controls--dm");
-    var selectLabel = make("label", "field");
-    selectLabel.appendChild(make("span", "field__label", "Encounter table"));
-    var select = make("select", "input");
-    tables.forEach(function (candidate) {
-      var option = make("option", "", candidate.label);
-      option.value = candidate.label;
-      select.appendChild(option);
-    });
-    select.value = table.label;
-    selectLabel.appendChild(select);
-    control.appendChild(selectLabel);
-
-    var rollButton = make("button", "button", "Roll encounter");
-    rollButton.type = "button";
-    control.appendChild(rollButton);
-
-    var extras = make("div", "generator-extras");
-    var weatherButton = make("button", "button button--ghost button--tiny", "Roll weather");
-    weatherButton.type = "button";
-    var zoneButton = make("button", "button button--ghost button--tiny", "Roll zone");
-    zoneButton.type = "button";
-    extras.appendChild(weatherButton);
-    extras.appendChild(zoneButton);
-    control.appendChild(extras);
-    panel.appendChild(control);
-
-    var result = make("section", "roll-result");
-    result.hidden = true;
-    result.setAttribute("aria-live", "polite");
-    panel.appendChild(result);
-
-    var allBlockHost = make("div", "dm-roll-blocks");
-    panel.appendChild(allBlockHost);
-
-    var historyPanel = make("section", "generator-history");
-    historyPanel.appendChild(make("h3", "", "Recent rolls"));
-    var empty = make("p", "empty-state", "Nothing rolled yet.");
-    var history = make("ol", "roll-history");
-    historyPanel.appendChild(empty);
-    historyPanel.appendChild(history);
-    panel.appendChild(historyPanel);
-
-    var tableDetails = make("details", "source-details table-details");
-    panel.appendChild(tableDetails);
-    host.appendChild(panel);
-
-    var allTables = BOOK.rollTables || [];
-    var allPanel = null;
-    var allDetails = null;
-    var allResult = null;
-    if (allTables.length) {
-      allPanel = make("div", "dm-roll-block generator-all-tables");
-      allPanel.id = "dm-all-tables";
-      var allHead = make("div", "dm-panel__head");
-      allHead.appendChild(make("h3", "", "Other roll tables"));
-      allHead.appendChild(make("span", "chip", "weather · zones · loot"));
-      allPanel.appendChild(allHead);
-      allPanel.appendChild(make("p", "section-note",
-        "Every other die table: weather, zones, loot, roaming encounters, gangers, safe zones, rare weapons, and points of interest."));
-
-      var allControls = make("div", "generator-controls generator-controls--compact generator-controls--dm");
-      var allLabel = make("label", "field");
-      allLabel.appendChild(make("span", "field__label", "Roll table"));
-      allSelect = make("select", "input");
-      allTables.forEach(function (candidate, index) {
-        var option = make("option", "", candidate.label + " · " + candidate.die);
-        option.value = String(index);
-        allSelect.appendChild(option);
-      });
-      allLabel.appendChild(allSelect);
-      allControls.appendChild(allLabel);
-      var allRollButton = make("button", "button", "Roll table");
-      allRollButton.type = "button";
-      allControls.appendChild(allRollButton);
-      allPanel.appendChild(allControls);
-
-      allResult = make("section", "roll-result");
-      allResult.hidden = true;
-      allResult.setAttribute("aria-live", "polite");
-      allPanel.appendChild(allResult);
-
-      allDetails = make("details", "source-details table-details");
-      allPanel.appendChild(allDetails);
-
-      var neverChapter = (BOOK.chapters || []).find(function (chapter) {
-        return chapter.id === "never-tell-me-the-odds";
-      });
-      var neverTable = neverChapter && neverChapter.blocks.find(function (block) {
-        return block.type === "table";
-      });
-      if (neverTable) {
-        var odds = make("details", "source-details table-details");
-        odds.appendChild(make("summary", "",
-          "Never Tell Me the Odds · probability reference"));
-        odds.appendChild(make("p", "section-note",
-          "Percent chance of rolling at least the listed number of successes on 1–6 d6s."));
-        odds.appendChild(renderTable(neverTable));
-        allPanel.appendChild(odds);
-      }
-
-      allBlockHost.appendChild(allPanel);
-
-      function rollAnyDie(spec) {
-        var normalized = String(spec || "2d6").toLowerCase();
-        if (normalized === "d666") {
-          var digits = [dice(1, 6), dice(1, 6), dice(1, 6)];
-          return {
-            total: digits[0] * 100 + digits[1] * 10 + digits[2],
-            display: "d666: " + digits.join(" · ")
-          };
-        }
-        if (normalized === "d66") {
-          var pair = [dice(1, 6), dice(1, 6)];
-          return {
-            total: pair[0] * 10 + pair[1],
-            display: "d66: " + pair.join(" · ")
-          };
-        }
-        var match = normalized.match(/(\d+)d(\d+)/);
-        var count = match ? Number(match[1]) : 2;
-        var sides = match ? Number(match[2]) : 6;
-        var total = dice(count, sides);
-        return { total: total, display: count + "d" + sides + ": " + total };
-      }
-
-      function tableRow(selected, total) {
-        return selected.rows.find(function (candidate) {
-          var value = candidate[selected.rollIndex];
-          var range = String(value).match(/^(\d+)(?:-(\d+))?(\+)?$/);
-          if (!range) return false;
-          var low = Number(range[1]);
-          var high = range[2] ? Number(range[2]) : low;
-          return range[3] ? total >= low : total >= low && total <= high;
-        });
-      }
-
-      function showAllTable() {
-        var selected = allTables[Number(allSelect.value)] || allTables[0];
-        allDetails.replaceChildren();
-        allDetails.appendChild(make("summary", "",
-          selected.label + " · " + selected.die + " · p. " + selected.page));
-        allDetails.appendChild(renderTable({
-          header: selected.header,
-          rows: selected.rows,
-          page: selected.page
-        }));
-        allDetails.appendChild(el("a", "button button--ghost", "Read the chapter",
-          chapterHref(selected.chapter)));
-      }
-
-      function showAllResult(title, roll, body, selected) {
-        allResult.replaceChildren();
-        allResult.hidden = false;
-        allResult.className = "roll-result roll-result--table";
-        var kicker = make("p", "chapter__kicker");
-        kicker.appendChild(make("span", "", selected.label));
-        kicker.appendChild(make("span", "", roll));
-        allResult.appendChild(kicker);
-        allResult.appendChild(make("h2", "roll-result__title", title));
-        if (body) allResult.appendChild(make("p", "roll-result__body", body));
-      }
-
-      function rollAnyTable() {
-        var selected = allTables[Number(allSelect.value)] || allTables[0];
-        var rolled = rollAnyDie(selected.die);
-        var row = tableRow(selected, rolled.total);
-        if (!row) {
-          allResult.hidden = false;
-          allResult.className = "roll-result roll-result--error";
-          allResult.replaceChildren(
-            make("h2", "roll-result__title", "No row on that roll"),
-            make("p", "roll-result__body",
-              "Rolled " + rolled.total + ", which the table does not cover.")
-          );
-          return;
-        }
-        var text = row[selected.textIndex] || "";
-        var tag = selected.tagIndex !== null && selected.tagIndex !== undefined
-          ? row[selected.tagIndex] : "";
-        var title = tag || text;
-        var body = tag ? text : "p. " + selected.page;
-        showAllResult(title, rolled.display, body, selected);
-        addHistory({ roll: rolled.display, title: title });
-      }
-
-      allSelect.addEventListener("change", function () {
-        state.allTable = allSelect.value;
-        showAllTable();
-        notify();
-      });
-      allRollButton.addEventListener("click", rollAnyTable);
-      showAllTable();
-    }
-
-    if (allSelect) state.allTable = allSelect.value;
-
-    function showTable() {
-      tableDetails.replaceChildren();
-      tableDetails.appendChild(make("summary", "",
-        table.label + " · " + table.rows.length + " entries"));
-      var data = { header: table.header, rows: table.rows.map(function (row) {
-        return [row.roll, row.text];
-      }) };
-      tableDetails.appendChild(renderTable({
-        header: data.header,
-        rows: data.rows,
-        page: table.page || 0
-      }));
-    }
-
-    function setResult(kind, title, roll, body, monster, tableLabel) {
-      result.replaceChildren();
-      result.hidden = false;
-      result.className = "roll-result roll-result--" + kind;
-      var kicker = make("p", "chapter__kicker");
-      kicker.appendChild(make("span", "", tableLabel));
-      kicker.appendChild(make("span", "", roll));
-      result.appendChild(kicker);
-      result.appendChild(make("h2", "roll-result__title", title));
-      if (body) result.appendChild(make("p", "roll-result__body", body));
-
-      if (monster) {
-        var card = make("div", "roll-result__creature");
-        card.appendChild(make("span", "chip", "Bestiary · p. " + monster.page));
-        card.appendChild(make("span", "chip", "BOD " + statValue(monster.attributes.BOD) +
-          " · AGL " + statValue(monster.attributes.AGL) +
-          " · SOL " + statValue(monster.attributes.SOL) +
-          " · WIT " + statValue(monster.attributes.WIT)));
-        card.appendChild(el("a", "button button--ghost", "Open " + displayTitle(monster.name),
-          bestiaryHref(monster.slug)));
-        result.appendChild(card);
-      }
-    }
-
-    function renderHistory() {
-      history.replaceChildren();
-      state.history.forEach(function (entry) {
-        var item = make("li", "roll-history__item");
-        item.appendChild(make("span", "chip", entry.roll));
-        item.appendChild(make("span", "", entry.title));
-        history.appendChild(item);
-      });
-      empty.hidden = state.history.length > 0;
-    }
-
-    function addHistory(entry) {
-      state.history.unshift(entry);
-      state.history = state.history.slice(0, 8);
-      renderHistory();
-      notify();
-    }
-
-    function rollEncounter() {
-      var rolled = rollEncounterRow(table);
-      if (!rolled.row) {
-        setResult("error", "No encounter on that roll", rolled.display,
-          "The table has no entry covering " + rolled.total + ". Roll again.", null, table.label);
-        return;
-      }
-      var row = rolled.row;
-      var monster = row.creature ? bestiaryBySlug.get(row.creature) : null;
-      var count = rollFormula(row.count);
-      var title = row.creatureName || row.tag || "Encounter";
-      if (row.creatureName && count !== null) title = count + " × " + row.creatureName;
-      var facts = [];
-      if (count !== null) facts.push("Count rolled: " + count + " (" + row.count + ")");
-      if (row.renown !== null && row.renown !== undefined) facts.push("Renown " + row.renown);
-      var bodyText = row.text + (facts.length ? " — " + facts.join(" · ") : "");
-      setResult("encounter", title, rolled.display, bodyText, monster, table.label);
-      addHistory({ roll: rolled.display, title: title });
-    }
-
-    rollButton.addEventListener("click", rollEncounter);
-
-    select.addEventListener("change", function () {
-      table = tables.find(function (candidate) { return candidate.label === select.value; }) || tables[0];
-      state.table = table.label;
-      showTable();
-      if (options.updateUrl !== false) {
-        var url = new URL(window.location.href);
-        url.searchParams.set("table", table.label);
-        window.history.replaceState({}, "", url);
-      }
-      notify();
-    });
-
-    weatherButton.addEventListener("click", function () {
-      var rolled = rollArrayTable(BOOK.dm.weatherTable);
-      if (!rolled.row) return;
-      setResult("weather", rolled.row[1], "2d6: " + rolled.roll,
-        "Weather phenomena for the next cycle.", null, "Weather");
-      addHistory({ roll: "2d6: " + rolled.roll, title: rolled.row[1] });
-    });
-
-    zoneButton.addEventListener("click", function () {
-      var rolled = rollArrayTable(BOOK.dm.zoneTable);
-      if (!rolled.row) return;
-      setResult("zone", rolled.row[1], "d66: " + rolled.roll,
-        "The next unexplored hex the crew enters.", null, "Zone type");
-      addHistory({ roll: "d66: " + rolled.roll, title: rolled.row[1] });
-    });
-
-    document.addEventListener("keydown", function (event) {
-      if (event.key.toLowerCase() !== "r") return;
-      var tag = (event.target.tagName || "").toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select") return;
-      rollEncounter();
-    });
-
-    function getState() {
-      return {
-        table: state.table,
-        allTable: state.allTable,
-        history: state.history.slice()
-      };
-    }
-
-    function setState(data) {
-      if (!data || typeof data !== "object") return;
-      var nextTable = tables.find(function (candidate) { return candidate.label === data.table; });
-      if (nextTable) {
-        table = nextTable;
-        select.value = table.label;
-        state.table = table.label;
-        showTable();
-      }
-      if (Array.isArray(data.history)) {
-        state.history = data.history.filter(function (entry) {
-          return entry && typeof entry === "object" && (entry.roll || entry.title);
-        }).slice(0, 8).map(function (entry) {
-          return { roll: String(entry.roll || ""), title: String(entry.title || "") };
-        });
-        renderHistory();
-      }
-      if (allSelect && data.allTable !== undefined && data.allTable !== null && data.allTable !== "") {
-        var index = Number(data.allTable);
-        if (!Number.isNaN(index) && allTables[index]) {
-          allSelect.value = String(index);
-          state.allTable = allSelect.value;
-          allSelect.dispatchEvent(new Event("change"));
-        }
-      }
-    }
-
-    showTable();
-    renderHistory();
-
-    return {
-      panel: panel,
-      allPanel: allPanel,
-      getState: getState,
-      setState: setState
-    };
-  }
 
   /* ---------- Boot ---------- */
 

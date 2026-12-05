@@ -600,6 +600,325 @@
   var nonCombatSkills = skills.map(function (skill) { return skill.name; });
   var combatSkillNames = COMBAT_SKILLS.map(function (skill) { return skill.name; });
 
+  /* ---------- Traits (Renown & Traits part) ---------- */
+
+  var TRAIT_CHAPTER_PREFIX = "traits-list/";
+  var TRAIT_ATTRIBUTE_NAMES = {
+    bod: "BOD", body: "BOD",
+    agl: "AGL", agility: "AGL",
+    sol: "SOL", soul: "SOL",
+    wit: "WIT", wits: "WIT",
+    mel: "MEL", melee: "MEL",
+    bls: "BLS", ballistics: "BLS", ballistic: "BLS"
+  };
+  var TRAIT_ACTION_TYPES = "Major Action|Minor Action|Passive|Downtime Activity|Active|Reaction|Any Action";
+  var TRAIT_ABILITY_NAME_FIRST_RE = new RegExp(
+    "^([^:]{1,70}?)\\s*[-\\u2013]\\s*((?:" + TRAIT_ACTION_TYPES + ")[^:]{0,40}):\\s*([\\s\\S]*)$", "i");
+  var TRAIT_ABILITY_TYPE_FIRST_RE = new RegExp(
+    "^((?:" + TRAIT_ACTION_TYPES + ")[^:]{0,40})\\s*[-\\u2013]\\s*([^:]{1,70}):\\s*([\\s\\S]*)$", "i");
+
+  function parseTraitAbility(text) {
+    var value = cleanText(text);
+    var match = TRAIT_ABILITY_NAME_FIRST_RE.exec(value);
+    if (match) {
+      return { name: cleanText(match[1]), type: cleanText(match[2]), text: cleanText(match[3]) };
+    }
+    match = TRAIT_ABILITY_TYPE_FIRST_RE.exec(value);
+    if (match) {
+      return { name: cleanText(match[2]), type: cleanText(match[1]), text: cleanText(match[3]) };
+    }
+    return null;
+  }
+
+  function traitChapters() {
+    var part = (BOOK.parts || []).find(function (candidate) {
+      return candidate.id === "renown";
+    });
+    var chapters = ((part && part.chapters) || []).map(function (id) {
+      return chapterById[id];
+    }).filter(function (chapter) {
+      return chapter && chapter.id.indexOf(TRAIT_CHAPTER_PREFIX) === 0;
+    });
+    if (chapters.length) return chapters;
+    return BOOK.chapters.filter(function (chapter) {
+      return chapter.id.indexOf(TRAIT_CHAPTER_PREFIX) === 0;
+    });
+  }
+
+  function parseTraitPrerequisites(requirements, meta) {
+    var text = cleanText(requirements);
+    var prerequisites = {
+      renown: 0,
+      attributes: {},
+      training: [],
+      requiresRank: null,
+      noOtherPaths: /no other paths?/i.test(text)
+    };
+    var match = text.match(/(\d+)\s*Renown/i);
+    if (match) prerequisites.renown = Number(match[1]);
+
+    var attributeRe = /at least\s+(\d+)\s+(BOD|AGL|SOL|WIT|MEL|BLS|Body|Agility|Soul|Wits?|Melee|Ballistics?)/gi;
+    while ((match = attributeRe.exec(text))) {
+      var key = TRAIT_ATTRIBUTE_NAMES[match[2].toLowerCase()];
+      if (key) {
+        prerequisites.attributes[key] = Math.max(prerequisites.attributes[key] || 0, Number(match[1]));
+      }
+    }
+
+    var pathMatch = text.match(/Path of the ([A-Za-z][A-Za-z '\-]*?)\s+Rank\s+(\d+)/i);
+    if (pathMatch) {
+      prerequisites.requiresRank = {
+        baseName: "Path of the " + displayTitle(pathMatch[1].trim()),
+        rank: Number(pathMatch[2])
+      };
+    } else if (meta && Number(meta.rank) > 1) {
+      prerequisites.requiresRank = { baseName: meta.baseName, rank: Number(meta.rank) - 1 };
+    }
+
+    var trainingText = text.replace(/Path of the [A-Za-z][A-Za-z '\-]*?\s+Rank\s+\d+/gi, "");
+    var trainingRe = /([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?)\s+Training/g;
+    while ((match = trainingRe.exec(trainingText))) {
+      var name = displayTitle(match[1].trim());
+      if (!name || name === "Combat" || name === "Skill") continue;
+      if (prerequisites.training.indexOf(name) === -1) prerequisites.training.push(name);
+    }
+    return prerequisites;
+  }
+
+  function traitTitle(value) {
+    return displayTitle(value)
+      .replace(/\b(Of|And|The|A|An)\b/g, function (word) {
+        return word.toLowerCase();
+      })
+      .replace(/^[a-z]/, function (letter) {
+        return letter.toUpperCase();
+      });
+  }
+
+  function buildTraitEntries(chapter) {
+    var baseName = traitTitle(chapter.title);
+    var chapterHeading = cleanText(chapter.title).toLowerCase();
+    var baseKey = slugify(baseName);
+    var isPath = /^path of the /i.test(baseName);
+    var intro = [];
+    var entries = [];
+    var current = null;
+    var rank = 1;
+
+    function close() {
+      if (!current) return;
+      entries.push(current);
+      current = null;
+    }
+
+    (chapter.blocks || []).forEach(function (block) {
+      if (block.type !== "h" && block.type !== "p" && block.type !== "li") return;
+      var text = cleanText(block.text);
+      if (!text) return;
+
+      if (block.type === "h") {
+        if (text.toLowerCase() === chapterHeading) return;
+        var rankMatch = text.match(/^RANK\s+(\d+)$/i);
+        if (rankMatch) {
+          close();
+          rank = Number(rankMatch[1]);
+          return;
+        }
+        if (/^(Abilities|Occult Actions):?$/i.test(text)) return;
+        if (current) current.details.push({ type: "h", text: text });
+        else intro.push(text);
+        return;
+      }
+
+      var requirementsIndex = text.indexOf("Requirements:");
+      if (requirementsIndex !== -1) {
+        close();
+        var before = text.slice(0, requirementsIndex).trim();
+        if (before) intro.push(before);
+        current = {
+          rank: isPath ? rank : entries.length + 1,
+          requirements: text.slice(requirementsIndex + "Requirements:".length).trim(),
+          descriptionParts: [],
+          details: [],
+          abilityLines: []
+        };
+        return;
+      }
+
+      if (!current) {
+        intro.push(text.replace(/^(Abilities|Occult Actions):\s*/i, ""));
+        return;
+      }
+
+      var hasAbilityLabel = /^(Abilities|Occult Actions):/i.test(text);
+      var abilityText = text.replace(/^(Abilities|Occult Actions):\s*/i, "");
+      var ability = parseTraitAbility(abilityText);
+      if (ability) {
+        current.abilityLines.push(ability);
+      } else if (hasAbilityLabel || !current.descriptionParts.length) {
+        current.descriptionParts.push(abilityText);
+      } else {
+        current.details.push({ type: block.type, text: abilityText });
+      }
+    });
+    close();
+
+    var maxRank = entries.reduce(function (max, entry) {
+      return Math.max(max, entry.rank);
+    }, 1);
+    if (!isPath) maxRank = entries.length;
+    var repeatable = entries.length === 1 &&
+      /can take this Trait multiple times/i.test(chapterText(chapter));
+    var source = sourceFor(chapter, "trait");
+
+    return entries.map(function (entry) {
+      var suffix = entries.length > 1 ? " · Rank " + entry.rank : "";
+      var name = baseName + suffix;
+      var id = chapter.id + (entries.length > 1 ? "#rank-" + entry.rank : "");
+      var description = unique(intro.concat(entry.descriptionParts)).join(" ");
+      var prerequisites = parseTraitPrerequisites(entry.requirements, {
+        baseName: baseName,
+        rank: entry.rank
+      });
+      var abilities = entry.abilityLines.map(function (raw) {
+        var abilityId = id + "/" + slugify(raw.name);
+        var ability = {
+          id: abilityId,
+          name: raw.name,
+          displayName: displayTitle(raw.name),
+          type: raw.type || "Ability",
+          kind: abilityKind(raw.type),
+          activation: abilityActivation(raw.type),
+          summary: firstSentence(raw.text),
+          description: raw.text,
+          details: [],
+          options: [],
+          optionMode: "none",
+          chooseAtCreation: false,
+          source: source,
+          category: "trait",
+          parentId: id,
+          trait: name,
+          traitId: id
+        };
+        ability.fullText = ability.description;
+        return ability;
+      });
+      return {
+        id: id,
+        key: slugify(name),
+        name: name,
+        displayName: displayTitle(name),
+        baseName: baseName,
+        baseKey: baseKey,
+        category: "trait",
+        isPath: isPath,
+        rank: entry.rank,
+        maxRank: maxRank,
+        repeatable: repeatable,
+        cost: prerequisites.renown,
+        requirements: entry.requirements,
+        prerequisites: prerequisites,
+        summary: firstSentence(description),
+        description: description,
+        details: entry.details,
+        abilities: abilities,
+        fullText: [description].concat(
+          entry.details.map(function (detail) { return detail.text; }),
+          abilities.map(function (ability) { return ability.fullText; })
+        ).filter(Boolean).join(" "),
+        source: source,
+        page: chapter.page,
+        pageEnd: chapter.pageEnd || chapter.page,
+        chapter: chapter.id
+      };
+    });
+  }
+
+  var traits = [];
+  traitChapters().forEach(function (chapter) {
+    traits = traits.concat(buildTraitEntries(chapter));
+  });
+
+  function traitPrerequisites(trait) {
+    return (trait && trait.prerequisites) || {
+      renown: 0,
+      attributes: {},
+      training: [],
+      requiresRank: null,
+      noOtherPaths: false
+    };
+  }
+
+  function hasTraitTraining(name, state) {
+    var target = String(name || "").toLowerCase();
+    if (!target) return true;
+    var combat = (state.combatTraining || []).some(function (value) {
+      var lower = String(value).toLowerCase();
+      return lower === target || lower.indexOf(target) !== -1;
+    });
+    if (combat) return true;
+    var ranks = state.skills || {};
+    return Object.keys(ranks).some(function (skill) {
+      return skill.toLowerCase() === target && Number(ranks[skill]) > 0;
+    });
+  }
+
+  function takenTraits(taken) {
+    return (taken || []).map(function (value) {
+      if (typeof value === "string") return getTrait(value);
+      if (value && value.id) return getTrait(value.id) || getTrait(value.name) || value;
+      if (value && value.name) return getTrait(value.name) || value;
+      return null;
+    }).filter(Boolean);
+  }
+
+  function traitAvailability(trait, state) {
+    var value = state || {};
+    if (!trait) return { ok: false, issues: ["Unknown Trait."], available: 0 };
+    var prerequisites = traitPrerequisites(trait);
+    var issues = [];
+    var renown = Math.max(0, Number(value.renown) || 0);
+    if (Number(trait.cost) > renown) {
+      issues.push("Requires " + trait.cost + " Renown; " + renown + " available.");
+    }
+    if (value.traitSpentThisDowntime) {
+      issues.push("Only one Trait can be unlocked per Downtime.");
+    }
+    var taken = takenTraits(value.traitsTaken);
+    var alreadyTaken = taken.some(function (takenTrait) {
+      return takenTrait.id === trait.id || takenTrait.key === trait.key;
+    });
+    if (alreadyTaken && !trait.repeatable) issues.push("This Trait is already unlocked.");
+    var attributes = value.attributes || {};
+    Object.keys(prerequisites.attributes).forEach(function (key) {
+      if ((Number(attributes[key]) || 0) < prerequisites.attributes[key]) {
+        issues.push("Requires " + key + " " + prerequisites.attributes[key] + ".");
+      }
+    });
+    prerequisites.training.forEach(function (name) {
+      if (!hasTraitTraining(name, value)) issues.push("Requires " + name + " Training.");
+    });
+    if (prerequisites.requiresRank) {
+      var baseKey = slugify(prerequisites.requiresRank.baseName);
+      var hasRank = taken.some(function (takenTrait) {
+        return slugify(takenTrait.baseName || takenTrait.name) === baseKey &&
+          Number(takenTrait.rank) >= prerequisites.requiresRank.rank;
+      });
+      if (!hasRank) {
+        issues.push("Requires " + prerequisites.requiresRank.baseName +
+          " Rank " + prerequisites.requiresRank.rank + ".");
+      }
+    }
+    if (trait.isPath) {
+      var otherPath = taken.some(function (takenTrait) {
+        return takenTrait.isPath && slugify(takenTrait.baseName || takenTrait.name) !== trait.baseKey;
+      });
+      if (otherPath) issues.push("Requires no other Paths.");
+    }
+    return { ok: issues.length === 0, issues: issues, available: renown };
+  }
+
   var reasons = [
     {
       id: "survival",
@@ -706,6 +1025,9 @@
   skills.forEach(function (entry) {
     entry.abilities.forEach(registerAbility);
   });
+  traits.forEach(function (entry) {
+    entry.abilities.forEach(registerAbility);
+  });
 
   var WEAPON_SOURCES = [
     ["melee-weapons", "MEL", "Melee"],
@@ -718,40 +1040,89 @@
     ["rare-weapons", "BLS", "Rare"]
   ];
 
+  function weaponsFromChapterTables(chapter, meta) {
+    var weapons = [];
+    if (!chapter) return weapons;
+    (chapter.blocks || []).forEach(function (block) {
+      if (block.type !== "table") return;
+      var header = block.header || [];
+      var nameIndex = header.indexOf("NAME");
+      var tagsIndex = header.indexOf("TAGS");
+      var limitIndex = header.indexOf("LIMIT");
+      var damageIndex = header.indexOf("DAMAGE xHITS");
+      if (nameIndex === -1 || damageIndex === -1) return;
+      block.rows.forEach(function (row) {
+        var tags = tagsIndex === -1 ? "" : (row[tagsIndex] || "");
+        var weapon = {
+          name: row[nameIndex] || "",
+          limit: limitIndex === -1 ? "" : (row[limitIndex] || ""),
+          damage: row[damageIndex] || "",
+          tags: tags,
+          source: chapter.id,
+          size: /\bSMALL\b/i.test(tags) ? "small" : "large",
+          heavy: /\bHEAVY\b/i.test(tags)
+        };
+        if (meta) {
+          Object.keys(meta).forEach(function (key) {
+            weapon[key] = meta[key];
+          });
+        }
+        if (weapon.name) weapons.push(weapon);
+      });
+    });
+    return weapons;
+  }
+
   function buildWeaponCatalog() {
     var catalog = [];
     WEAPON_SOURCES.forEach(function (source) {
-      var chapter = chapterById[source[0]];
-      if (!chapter) return;
-      chapter.blocks.forEach(function (block) {
-        if (block.type !== "table") return;
-        var header = block.header || [];
-        var nameIndex = header.indexOf("NAME");
-        var tagsIndex = header.indexOf("TAGS");
-        var limitIndex = header.indexOf("LIMIT");
-        var damageIndex = header.indexOf("DAMAGE xHITS");
-        if (nameIndex === -1 || damageIndex === -1) return;
-        block.rows.forEach(function (row) {
-          var tags = tagsIndex === -1 ? "" : (row[tagsIndex] || "");
-          var weapon = {
-            name: row[nameIndex] || "",
-            skill: source[1],
-            limit: limitIndex === -1 ? "" : (row[limitIndex] || ""),
-            damage: row[damageIndex] || "",
-            tags: tags,
-            category: source[2],
-            source: source[0],
-            size: /\bSMALL\b/i.test(tags) ? "small" : "large",
-            heavy: /\bHEAVY\b/i.test(tags)
-          };
-          if (weapon.name) catalog.push(weapon);
-        });
+      weaponsFromChapterTables(chapterById[source[0]], {
+        skill: source[1],
+        category: source[2]
+      }).forEach(function (weapon) {
+        catalog.push(weapon);
+      });
+    });
+    // Weapons granted by a mutation are real weapons but not chosen gear:
+    // the Junker's built-in Super-Heated Item Thrower (S.H.I.T.) is one.
+    groupChapters("mutations-and-more").forEach(function (chapter) {
+      var restrictedTo = {
+        kind: "mutation",
+        id: chapter.id,
+        key: slugify(chapter.title),
+        name: chapter.title
+      };
+      weaponsFromChapterTables(chapter, {
+        skill: "BLS",
+        category: "Built-in",
+        builtIn: true,
+        magType: "",
+        restrictedTo: restrictedTo
+      }).forEach(function (weapon) {
+        catalog.push(weapon);
       });
     });
     return catalog;
   }
 
+  function attachBuiltInWeapons(catalog) {
+    catalog.forEach(function (weapon) {
+      if (!weapon.builtIn || !weapon.restrictedTo) return;
+      var entry = mutations.find(function (candidate) {
+        return candidate.id === weapon.restrictedTo.id;
+      });
+      if (!entry) return;
+      entry.abilities.forEach(function (ability) {
+        var text = String(ability.fullText || "").toLowerCase();
+        if (text.indexOf(String(weapon.name).toLowerCase()) !== -1) {
+          ability.weapon = weapon;
+        }
+      });
+    });
+  }
+
   var weaponCatalog = buildWeaponCatalog();
+  attachBuiltInWeapons(weaponCatalog);
 
   var loadout = {
     patterns: [
@@ -800,6 +1171,13 @@
   var originIndex = buildIndex(origins);
   var archetypeIndex = buildIndex(archetypes);
   var skillIndex = buildIndex(skills);
+  var traitIndex = {};
+  traits.forEach(function (trait) {
+    traitIndex[trait.id] = trait;
+    traitIndex[slugify(trait.id)] = trait;
+    if (!traitIndex[slugify(trait.name)]) traitIndex[slugify(trait.name)] = trait;
+    if (!traitIndex[trait.baseKey]) traitIndex[trait.baseKey] = trait;
+  });
   var reasonIndex = {};
   reasons.forEach(function (reason) {
     reasonIndex[reason.id] = reason;
@@ -810,6 +1188,10 @@
   function getOrigin(key) { return lookup(originIndex, key); }
   function getArchetype(key) { return lookup(archetypeIndex, key); }
   function getSkill(key) { return lookup(skillIndex, key); }
+  function getTrait(key) {
+    if (key === undefined || key === null) return null;
+    return traitIndex[key] || traitIndex[slugify(key)] || null;
+  }
   function getReason(key) {
     if (key === undefined || key === null) return null;
     return reasonIndex[key] || reasonIndex[slugify(key)] || null;
@@ -974,6 +1356,12 @@
       parts.origin.abilities.forEach(add);
     }
     if (parts.archetype) parts.archetype.abilities.forEach(add);
+
+    ((selection && selection.traits) || []).forEach(function (key) {
+      var trait = getTrait(key);
+      if (!trait) return;
+      trait.abilities.forEach(add);
+    });
 
     Object.keys((selection && selection.skillAbilities) || {}).forEach(function (skillName) {
       var skill = getSkill(skillName);
@@ -1238,6 +1626,7 @@
     var counts = { large: 0, small: 0 };
     var heavy = false;
     (weapons || []).forEach(function (weapon) {
+      if (weapon && weapon.builtIn) return;
       counts[weaponSize(weapon)] += 1;
       if (weaponIsHeavy(weapon)) heavy = true;
     });
@@ -1442,7 +1831,9 @@
   function inventorySummary(selection, options) {
     var opts = options || {};
     var capacity = inventoryCapacity(selection, opts.bagBonus);
-    var weapons = opts.weapons || [];
+    var weapons = (opts.weapons || []).filter(function (weapon) {
+      return !(weapon && weapon.builtIn);
+    });
     var items = opts.items || [];
     var mags = opts.mags || {};
     var weaponSlots = weapons.reduce(function (sum, weapon) {
@@ -1474,7 +1865,7 @@
 
   function magTypeForWeapon(weapon) {
     if (!weapon) return "";
-    if (weapon.magType) return weapon.magType;
+    if (weapon.magType !== undefined && weapon.magType !== null) return weapon.magType;
     var category = String(weapon.category || "").toLowerCase();
     var name = String(weapon.name || "").toLowerCase();
     if (weapon.skill === "MEL" || /melee/.test(category) ||
@@ -1505,8 +1896,10 @@
   function abilityUsage(ability, keyStat) {
     var type = String(ability && ability.type || "").toLowerCase();
     var key = Math.max(1, Number(keyStat) || 1);
-    if (/1\s*\/\s*r/.test(type)) {
-      return { limited: true, max: 1, reset: "rest", label: "1/Rest" };
+    var restMatch = type.match(/(\d+)\s*\/\s*r/);
+    if (restMatch) {
+      return { limited: true, max: Number(restMatch[1]), reset: "rest",
+        label: restMatch[1] + "/Rest" };
     }
     if (/\*\s*\/\s*d(?:owntime)?/.test(type)) {
       return { limited: true, max: key, reset: "day", label: "Key Stat/Day" };
@@ -1536,6 +1929,7 @@
     origins: origins,
     archetypes: archetypes,
     skills: skills,
+    traits: traits,
     combatSkills: COMBAT_SKILLS,
     loadout: loadout,
     abilities: {
@@ -1553,6 +1947,7 @@
     getOrigin: getOrigin,
     getArchetype: getArchetype,
     getSkill: getSkill,
+    getTrait: getTrait,
     getReason: getReason,
     getAbility: getAbility,
     getAbilitiesForSource: function (sourceId) {
@@ -1572,6 +1967,8 @@
     trainingProblems: trainingProblems,
     abilityChoiceProblems: abilityChoiceProblems,
     validateSelection: validateSelection,
+    traitPrerequisites: traitPrerequisites,
+    traitAvailability: traitAvailability,
     armorOptions: armorOptions,
     normalizedArmor: normalizedArmor,
     derive: derive,
